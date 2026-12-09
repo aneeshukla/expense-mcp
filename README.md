@@ -9,7 +9,9 @@ An unofficial, provider-independent MCP server for personal expense workflows, s
 - Provider adapters with capability discovery; no hardcoded groups or users.
 
 ## Development
-Requires Node.js 22.13+. After the starter implementation lands, run npm install, npm test and npm start. Configure SPLITWISE_API_KEY privately in your environment. Never commit credentials. The initial transport is stdio. Approve a pending expense using an interactive local terminal: npm run approve -- OPERATION_ID. A chat tool cannot approve its own write in this initial version.
+Requires Node.js 22.13+. Run `npm install`, `npm test` and `npm start`. Configure SPLITWISE_API_KEY privately in your environment. Never commit credentials. The initial transport is stdio. Approve a pending expense using an interactive local terminal: npm run approve -- OPERATION_ID. A chat tool cannot approve its own write in this initial version.
+
+Seven core tests passed locally on Node 22.16, with published source and test blob hashes checked. MCP startup and live API access have not been tested. Only currencies with two decimal places are currently supported by the arithmetic. Keep the same stable source reference for retries; pre-existing expenses entered elsewhere are not yet deduplicated.
 
 See ROADMAP.md, SECURITY.md and NOTICE.md for scope, limitations and upstream attribution.
 
