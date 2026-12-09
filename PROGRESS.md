@@ -1,0 +1,13 @@
+# Development progress
+
+## 2026-12-10 (IST) — initial development preview
+Published provider interface, Splitwise read/create adapter, persistent SQLite operation journal, exact two-decimal share arithmetic, preview reservation, local human approval CLI, verification and conservative reconciliation. Seven core tests passed locally on Node 22.16; GitHub blob hashes for all source files, package.json and tests matched the tested local version. CI workflow added; its result is not yet verified. No real credentials or account writes used.
+
+## Next work
+1. Pin and inspect both upstream source revisions; preserve attribution.
+2. Port search, remote duplicate matching, incremental sync and broader expense operations; retain capability-specific interfaces.
+3. Add integration tests for actual MCP stdio startup, API contract, multi-process races and crash recovery. Review monetary precision for currency-specific scales.
+4. Verify dependencies and CI, then controlled read-only API test.
+5. Investigate ChatGPT Plus integration and a trusted user approval mechanism. Do not expose an agent-callable approve tool without a genuine approval channel.
+
+This is a new starter inspired by the two upstream implementations, not yet their full integration. No npm publication or production deployment. Personal email workflows are out of scope.
