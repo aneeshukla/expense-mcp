@@ -8,6 +8,7 @@ jobs:
   core-tests:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         node: [22, 24]
     steps:
@@ -18,3 +19,4 @@ jobs:
       - run: npm test
       - run: npm install --ignore-scripts
       - run: npm audit --omit=dev --audit-level=high
+      - run: node --experimental-strip-types --test tests/mcp.smoke.ts
