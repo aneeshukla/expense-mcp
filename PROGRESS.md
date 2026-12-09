@@ -1,7 +1,7 @@
 # Development progress
 
 ## 2026-12-10 (IST) — initial development preview
-Published provider interface, Splitwise read/create adapter, persistent SQLite operation journal, exact two-decimal share arithmetic, preview reservation, local human approval CLI, verification and conservative reconciliation. Seven core tests passed locally on Node 22.16; GitHub blob hashes for all source files, package.json and tests matched the tested local version. CI workflow added; its result is not yet verified. No real credentials or account writes used.
+Published provider interface, Splitwise read/create adapter, persistent SQLite operation journal, exact two-decimal share arithmetic, preview reservation, local human approval CLI, verification and conservative reconciliation. Seven core tests passed locally on Node 22.16; GitHub blob hashes for the original starter source files, package.json and tests matched the tested local version before the dependency update. CI run 48377151205 passed all seven core tests on Node 22 and 24, but failed overall due to a high-severity Zod advisory (GHSA-mrhx-c7xc-m3w5). Upgraded Zod to 4.6.7, kept the mandatory dependency audit, and added an actual MCP stdio smoke test. The updated CI run is not yet verified. No real credentials or account writes used.
 
 ## Next work
 1. Pin and inspect both upstream source revisions; preserve attribution.
