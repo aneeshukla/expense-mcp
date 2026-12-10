@@ -12,7 +12,11 @@
 - [ ] Audit full upstream source.
 - [x] Implement bounded paginated expense search inspired by Chris Hall.
 - [x] Implement guarded expense description/amount/share updates and soft-delete/restore (synthetic tests; live provider contract unverified).
-- [ ] Implement receipt and batch features, additional mutation fields, and crash recovery for sending-state mutations.
+- [x] Implement sequential approved batch creation with stop-on-failure and resumable per-item status.
+- [x] Implement read-only recovery candidate discovery for uncertain creates and durable returned IDs.
+- [x] Implement guarded local-only first receipt attachment with file identity binding and presence verification.
+- [ ] Verify latest batch, recovery and receipt CI.
+- [ ] Implement receipt download/replacement, remote byte verification, additional mutation fields and crash recovery for sending-state mutations.
 - [x] Verify CI for mutation and privacy gate integration.
 - [x] Implement bounded remote duplicate review, order references and fuzzy matching inspired by Vishnu Jayavel; candidates are warnings.
 - [x] Implement bounded incremental sync with account/group-scoped watermark and deletion handling.
