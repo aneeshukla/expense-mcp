@@ -11,7 +11,10 @@ An unofficial, provider-independent MCP server for personal expense workflows, s
 ## Development
 Requires Node.js 22.13+. Run `npm install`, `npm test` and `npm start`. Configure SPLITWISE_API_KEY privately in your environment. Never commit credentials. The initial transport is stdio. Approve a pending expense using an interactive local terminal: npm run approve -- OPERATION_ID. A chat tool cannot approve its own write in this initial version.
 
-Seven core tests passed locally on Node 22.16, with published source and test blob hashes checked. MCP startup and live API access have not been tested. Only currencies with two decimal places are currently supported by the arithmetic. Keep the same stable source reference for retries; pre-existing expenses entered elsewhere are not yet deduplicated.
+The initial core tests and MCP startup smoke test passed on GitHub Actions. Live API access has not been tested. Only currencies with two decimal places are currently supported by the arithmetic. Keep the same stable source reference for retries.
+
+## Search and duplicate review
+Use `search_expenses` for paginated filters and `check_duplicates` for possible matches against existing remote expenses. Before a local approved create, the CLI performs a fresh bounded scan and displays candidates; incomplete scans block creation. Candidates are warnings rather than automatic deletions or silent suppression. Matching is scoped to the selected group, currency and a seven-day window on either side; it cannot guarantee remote uniqueness. An optional stable `sourceRef` of `order:ID` matches an existing `Order #ID` in expense notes. Distinct known order references are excluded from fuzzy matches. Offset pagination is best-effort if history changes concurrently.
 
 See ROADMAP.md, SECURITY.md and NOTICE.md for scope, limitations and upstream attribution.
 
