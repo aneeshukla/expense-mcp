@@ -24,7 +24,8 @@
 - [x] Implement zero/two-decimal currency validation, single-create duplicate recheck, private DB path checks and explicit interrupted-mutation recovery.
 - [x] Verify hardening CI (run 48454439131; 46 core tests plus MCP smoke).
 - [x] Add npm package allowlist and non-root Docker preview; registry publication disabled.
-- [ ] Verify packaging CI, lock dependencies and pin production base image.
+- [x] Verify package allowlist and isolated non-root Docker preview (run 48454706978).
+- [ ] Lock dependencies and pin production base image.
 - [ ] Finish live currency catalog, provider race/failure and full audit work.
 - [ ] Test against authorized sandbox or controlled personal account only after review.
 - [ ] Verify actual ChatGPT connection and user-mediated approval support.
