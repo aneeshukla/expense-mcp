@@ -10,3 +10,5 @@ Ignore rules and CI checks are defense in depth, not a guarantee that sensitive 
 
 ## Receipt and batch boundaries
 Receipt selection and upload are restricted to an explicitly operated local terminal, using a configured private directory outside the project. No MCP tool reads arbitrary files, uploads receipt bytes or accepts a receipt path. Only file metadata and its hash are stored locally for approval; the file is sent to the official provider only after the local operator confirms. The original filename and path are not sent. Embedded file contents and metadata are not redacted; participants may see the uploaded receipt. Never enable this workflow with real files until the provider data flow has been reviewed and authorized. Batch previews, statuses and approval output can contain financial data; never capture them in public logs, fixtures or issue reports.
+
+Custom database locations are required to be absolute and outside the project, with owner-only directory and database/sidecar files. This is defense in depth, not filesystem encryption or protection against malicious local processes running as the same user.
