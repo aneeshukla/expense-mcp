@@ -20,24 +20,38 @@ export function cents(s: string): bigint {
   const [whole,frac=''] = s.split('.'); return BigInt(whole)*100n+BigInt(frac.padEnd(2,'0'));
 }
 export function money(n: bigint): string { return (n/100n).toString()+'.'+(n%100n).toString().padStart(2,'0'); }
+// Splitwise's API accepts at most two decimals. Fail closed on unknown or
+// higher-precision currencies; use runtime ICU currency metadata for supported ones.
+export function currencyScale(currency:string):0|2 {
+  if(typeof currency!=='string'||!Intl.supportedValuesOf('currency').includes(currency))throw Error('Unknown or unsupported currency');
+  const digits=new Intl.NumberFormat('en',{style:'currency',currency}).resolvedOptions().maximumFractionDigits;
+  if(digits===0)return 0;
+  if(digits===2)return 2;
+  throw Error('Currency precision unsupported by this version');
+}
+export function currencyCents(s:string,currency:string):bigint{
+  const n=cents(s);
+  if(currencyScale(currency)===0&&n%100n!==0n)throw Error('Currency requires whole units');
+  return n;
+}
 export function validate(d: Draft): Draft {
   if (!d || typeof d.sourceRef !== 'string' || !d.sourceRef.trim() || d.sourceRef.length>256) throw new Error('Stable sourceRef required (unique transaction reference, not a newly invented ID)');
   if(typeof d.description!=='string'||!d.description.trim()||d.description.length>255) throw new Error('Description required, max 255 chars');
   if(!/^[A-Z]{3}$/.test(d.currency)) throw new Error('Currency must be a three-letter uppercase code');
   if(typeof d.date!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(d.date)||!Number.isFinite(Date.parse(d.date))||new Date(d.date).toISOString().slice(0,19)!==d.date.slice(0,19)) throw new Error('Explicit valid UTC timestamp required');
   if(typeof d.groupId!=='string'||!d.groupId) throw new Error('Group ID required');
-  const total=cents(d.amount); if(total<=0n) throw new Error('Expense must be positive');
+  const total=currencyCents(d.amount,d.currency); if(total<=0n) throw new Error('Expense must be positive');
   if(!Array.isArray(d.shares)||!d.shares.length||d.shares.length>100) throw new Error('1–100 explicit shares required');
   const seen=new Set<string>(); let paid=0n,owed=0n;
-  const shares=d.shares.map(s=>{if(typeof s.userId!=='string'||!s.userId||seen.has(s.userId))throw new Error('Unique user IDs required');seen.add(s.userId);paid+=cents(s.paid);owed+=cents(s.owed);return {userId:s.userId,paid:money(cents(s.paid)),owed:money(cents(s.owed))};}).sort((a,b)=>a.userId.localeCompare(b.userId));
+  const shares=d.shares.map(s=>{if(typeof s.userId!=='string'||!s.userId||seen.has(s.userId))throw new Error('Unique user IDs required');seen.add(s.userId);paid+=currencyCents(s.paid,d.currency);owed+=currencyCents(s.owed,d.currency);return {userId:s.userId,paid:money(cents(s.paid)),owed:money(cents(s.owed))};}).sort((a,b)=>a.userId.localeCompare(b.userId));
   if(paid!==total||owed!==total)throw new Error('Paid shares and owed shares must each sum to the total');
   if(d.notes!==undefined&&(typeof d.notes!=='string'||d.notes.length>2000||d.notes.includes('[expense-mcp:')))throw new Error('Invalid notes');
   return {sourceRef:d.sourceRef.trim(),description:d.description.trim(),amount:money(total),currency:d.currency,date:new Date(d.date).toISOString(),groupId:d.groupId,shares,notes:d.notes??''};
 }
-export function equalShares(amount:string, userIds:string[], payerId:string):Share[]{
-  if(!userIds.length||new Set(userIds).size!==userIds.length||!userIds.includes(payerId))throw new Error('Unique participants including payer required');
-  const total=cents(amount), n=BigInt(userIds.length);return userIds.map((userId,i)=>({userId,paid:money(userId===payerId?total:0n),owed:money(total/n+(BigInt(i)<total%n?1n:0n))}));
+export function equalShares(amount:string, userIds:string[], payerId:string,currency='USD'):Share[]{
+  if(!Array.isArray(userIds)||!userIds.length||userIds.length>100||userIds.some(id=>typeof id!=='string'||!id.trim())||new Set(userIds).size!==userIds.length||!userIds.includes(payerId))throw new Error('Unique participants including payer required');
+  const total=currencyCents(amount,currency), n=BigInt(userIds.length),unit=currencyScale(currency)===0?100n:1n,units=total/unit;if(total<=0n)throw Error('Expense must be positive');return userIds.map((userId,i)=>({userId,paid:money(userId===payerId?total:0n),owed:money((units/n+(BigInt(i)<units%n?1n:0n))*unit)}));
 }
 export function matches(d:Draft,e:Expense,marker:string):boolean{
-  try{return !e.deleted&&d.groupId===e.groupId&&d.description===e.description&&d.currency===e.currency&&cents(d.amount)===cents(e.amount)&&Date.parse(d.date)===Date.parse(e.date)&&e.notes.includes(marker)&&JSON.stringify(d.shares)===JSON.stringify(e.shares.map(s=>({userId:s.userId,paid:money(cents(s.paid)),owed:money(cents(s.owed))})).sort((a,b)=>a.userId.localeCompare(b.userId)));}catch{return false;}
+  try{return !e.deleted&&e.payment!==true&&d.groupId===e.groupId&&d.description===e.description&&d.currency===e.currency&&cents(d.amount)===cents(e.amount)&&Date.parse(d.date)===Date.parse(e.date)&&e.notes.split(/\r?\n/).includes(marker)&&JSON.stringify(d.shares)===JSON.stringify(e.shares.map(s=>({userId:s.userId,paid:money(cents(s.paid)),owed:money(cents(s.owed))})).sort((a,b)=>a.userId.localeCompare(b.userId)));}catch{return false;}
 }
