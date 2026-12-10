@@ -1,4 +1,5 @@
 import { cents } from './domain.ts';
+import {createHash} from 'node:crypto';
 import type { Expense, ExpenseProvider, Draft } from './domain.ts';
 
 export type SearchQuery = {groupId?:string;description?:string;currency?:string;amount?:string;datedAfter?:string;datedBefore?:string;includeDeleted?:boolean;offset?:number;limit?:number;maxPages?:number};
@@ -53,3 +54,5 @@ export async function checkDuplicates(p:ExpenseProvider,d:Draft){
   }
   return {candidates,scanned,complete,windowDays:7,scope:'group_and_currency',warning:'Candidates require human review; no match is not proof of uniqueness.'};
 }
+
+export function duplicateFingerprint(candidates:Awaited<ReturnType<typeof checkDuplicates>>['candidates']){return createHash('sha256').update(JSON.stringify([...candidates].sort((a,b)=>a.expense.id.localeCompare(b.expense.id)))).digest('hex');}
