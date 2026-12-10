@@ -4,12 +4,18 @@
   "private": true,
   "description": "Provider-independent MCP server for personal expense workflows",
   "type": "module",
-  "engines": { "node": ">=22.13.0" },
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "scripts": {
     "start": "node --experimental-strip-types src/server.ts",
     "approve": "node --experimental-strip-types src/approve.ts",
-    "test": "node --experimental-strip-types --test tests/*.test.ts"
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "mutate": "node --experimental-strip-types src/mutate.ts"
   },
-  "dependencies": { "@modelcontextprotocol/sdk": "^1.26.0", "zod": "4.6.7" },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.26.0",
+    "zod": "4.6.7"
+  },
   "license": "MIT"
 }
