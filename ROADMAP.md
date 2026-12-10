@@ -7,7 +7,7 @@
 - [x] Publish starter source.
 - [x] Verify initial CI and MCP transport.
 - [x] Verify updated CI after search integration.
-- [ ] Verify CI after incremental cache integration.
+- [x] Verify CI after incremental cache integration.
 - [x] Pin upstream commit SHAs and review relevant search/cache modules.
 - [ ] Audit full upstream source.
 - [x] Implement bounded paginated expense search inspired by Chris Hall.
