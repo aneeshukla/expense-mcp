@@ -21,3 +21,13 @@ jobs:
       - run: npm install --ignore-scripts
       - run: npm audit --omit=dev --audit-level=high
       - run: node --experimental-strip-types --test tests/mcp.smoke.ts
+      - run: npm run check-package
+      - name: Build local preview image
+        if: matrix.node == 24
+        run: docker build --tag expense-mcp:ci .
+      - name: Verify image runs as non-root
+        if: matrix.node == 24
+        run: docker run --rm --network none --entrypoint node expense-mcp:ci -e "if(process.getuid()===0)process.exit(1)"
+      - name: Verify isolated container MCP handshake
+        if: matrix.node == 24
+        run: EXPENSE_MCP_DOCKER_SMOKE=1 node --experimental-strip-types --test tests/mcp.smoke.ts
