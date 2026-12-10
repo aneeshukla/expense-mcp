@@ -22,7 +22,10 @@
 - [x] Implement bounded incremental sync with account/group-scoped watermark and deletion handling.
 - [ ] Test real provider pagination/deletion contract and resumable large histories.
 - [x] Implement zero/two-decimal currency validation, single-create duplicate recheck, private DB path checks and explicit interrupted-mutation recovery.
-- [ ] Verify hardening CI and finish live currency catalog, provider race/failure and full audit work.
+- [x] Verify hardening CI (run 48454439131; 46 core tests plus MCP smoke).
+- [x] Add npm package allowlist and non-root Docker preview; registry publication disabled.
+- [ ] Verify packaging CI, lock dependencies and pin production base image.
+- [ ] Finish live currency catalog, provider race/failure and full audit work.
 - [ ] Test against authorized sandbox or controlled personal account only after review.
 - [ ] Verify actual ChatGPT connection and user-mediated approval support.
 
