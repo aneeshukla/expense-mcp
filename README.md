@@ -19,6 +19,9 @@ Use `search_expenses` for paginated filters and `check_duplicates` for possible 
 ## Incremental cache
 `sync_expenses` fetches an initial full group history and then uses provider update timestamps with a 60-second overlap. Deletions remove cached records; `list_cached_expenses` exposes the last successful sync time. A failed or capped fetch cannot advance the watermark. The default cap is 10,000 records per sync; offset pagination can still miss changes if remote ordering shifts during a scan, so periodically run a full refresh. The cache is not used as a substitute for the live duplicate scan before approval.
 
-See ROADMAP.md, SECURITY.md and NOTICE.md for scope, limitations and upstream attribution.
+## Expense changes
+Use `preview_update_expense`, `preview_delete_expense` or `preview_restore_expense` to prepare a local plan; `get_mutation_status` reports its state. Run `npm run mutate -- MUTATION_ID` from an interactive local terminal and review the exact plan before typing UPDATE, DELETE or RESTORE. An unsent preview can be cancelled with `npm run mutate -- MUTATION_ID cancel`. For an ambiguous outcome, use `npm run mutate -- MUTATION_ID verify` to read the remote state without resending. This does not prove who made the observed change. A process crash in the sending state requires manual recovery; never force-unlock an uncertain mutation. Updates currently support description and exact amount/full shares for unchanged participants; changing currency, group, date, notes, receipts or settlements is not supported.
+
+See ROADMAP.md, SECURITY.md, PRIVACY.md and NOTICE.md for scope, limitations and upstream attribution.
 
 Not affiliated with Splitwise. Each user must comply with https://dev.splitwise.com/ developer terms and use only authorized credentials. Do not replicate or compete with the provider's product or exceed its limits.
