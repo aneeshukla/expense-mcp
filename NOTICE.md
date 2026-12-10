@@ -12,3 +12,5 @@ The development starter is a new provider-independent implementation inspired by
 Our search and duplicate scan are new TypeScript implementations of these ideas; not a full source audit or literal merge.
 
 The mutation design also reviews the update, delete and restore endpoints in the pinned Chris Hall revision, src/tools/expenses.ts lines 403–532. The implementation is new and uses an independent local approval and mutation journal rather than importing upstream confirmation logic.
+
+Batch and receipt work reviewed the pinned upstream expense tool multipart flow and src/tools/_receipt.ts, including the receipt form field and provider acknowledgement behavior. Our implementation is new, limits receipts to local human-operated upload, and uses the existing operation/mutation journals. The upstream full audit remains outstanding.
