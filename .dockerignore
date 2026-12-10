@@ -1,7 +1,9 @@
 **
 !package.json
 !src/
+src/**
 !src/providers/
+src/providers/**
 !src/approve-batch.ts
 !src/approve.ts
 !src/attach-receipt.ts
