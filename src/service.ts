@@ -13,9 +13,9 @@ export class ExpenseService {
     if(!this.store.transition(id,'previewed','sending'))return this.store.get(id)!;
     const marker=`[expense-mcp:${id}]`,draft=JSON.parse(o.payload) as Draft;
     let remoteId:string|null=null;
-    try{remoteId=await this.provider.createExpense(draft,marker);this.store.rememberRemoteId(id,remoteId);const actual=await this.provider.getExpense(remoteId);if(!matches(draft,actual,marker))throw new Error('Read-back mismatch');this.store.transition(id,'sending','verified',remoteId);}
+    try{remoteId=await this.provider.createExpense(draft,marker);this.store.rememberRemoteId(id,remoteId);const actual=await this.provider.getExpense(remoteId);if(actual.id!==remoteId||!matches(draft,actual,marker))throw new Error('Read-back mismatch');this.store.transition(id,'sending','verified',remoteId);}
     catch{this.store.transition(id,'sending','unknown',remoteId);}
     return this.store.get(id)!;
   }
-  async reconcile(id:string,remoteId:string){const o=await this.status(id);if(o.state!=='unknown'&&o.state!=='sending')return o;const actual=await this.provider.getExpense(remoteId);if(!matches(JSON.parse(o.payload),actual,`[expense-mcp:${id}]`))throw new Error('Candidate does not match original operation');this.store.transition(id,o.state,'verified',remoteId);return this.store.get(id)!;}
+  async reconcile(id:string,remoteId:string){const o=await this.status(id);if(o.state!=='unknown'&&o.state!=='sending')return o;const actual=await this.provider.getExpense(remoteId);if(actual.id!==remoteId||!matches(JSON.parse(o.payload),actual,`[expense-mcp:${id}]`))throw new Error('Candidate does not match original operation');this.store.transition(id,o.state,'verified',remoteId);return this.store.get(id)!;}
 }
