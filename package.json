@@ -13,11 +13,36 @@
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "mutate": "node --experimental-strip-types src/mutate.ts",
     "approve-batch": "node --experimental-strip-types src/approve-batch.ts",
-    "attach-receipt": "node --experimental-strip-types src/attach-receipt.ts"
+    "attach-receipt": "node --experimental-strip-types src/attach-receipt.ts",
+    "check-package": "node scripts/check-package.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.26.0",
     "zod": "4.6.7"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "files": [
+    "src/approve-batch.ts",
+    "src/approve.ts",
+    "src/attach-receipt.ts",
+    "src/batch.ts",
+    "src/cache.ts",
+    "src/config.ts",
+    "src/domain.ts",
+    "src/local-receipt.ts",
+    "src/mutate.ts",
+    "src/mutations.ts",
+    "src/providers/splitwise.ts",
+    "src/recovery.ts",
+    "src/search.ts",
+    "src/server.ts",
+    "src/service.ts",
+    "src/store.ts",
+    "README.md",
+    "LICENSE",
+    "NOTICE.md",
+    "SECURITY.md",
+    "PRIVACY.md",
+    "AUDIT.md"
+  ]
 }
