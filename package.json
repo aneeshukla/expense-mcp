@@ -12,7 +12,8 @@
     "approve": "node --experimental-strip-types src/approve.ts",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "mutate": "node --experimental-strip-types src/mutate.ts",
-    "approve-batch": "node --experimental-strip-types src/approve-batch.ts"
+    "approve-batch": "node --experimental-strip-types src/approve-batch.ts",
+    "attach-receipt": "node --experimental-strip-types src/attach-receipt.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.26.0",
