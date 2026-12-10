@@ -1,0 +1,19 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {Store} from '../src/store.ts';
+import {ExpenseService} from '../src/service.ts';
+import {BatchService} from '../src/batch.ts';
+import {equalShares} from '../src/domain.ts';
+import type {Draft,Expense,ExpenseProvider} from '../src/domain.ts';
+const draft=(i:number):Draft=>({sourceRef:'synthetic:'+i,description:'Example '+i,amount:String(i+10)+'.00',currency:'USD',date:'2026-01-01T12:00:00Z',groupId:'1',shares:equalShares(String(i+10)+'.00',['1','2'],'1')});
+function fake(){
+ const records:Expense[]=[];let calls=0,failAt=0,scanFail=false;
+ const provider:ExpenseProvider={id:'mock',accountId:async()=> 'a',capabilities:()=>[],listGroups:async()=>[],listFriends:async()=>[],listExpenses:async q=>{if(scanFail)throw Error('offline');return records.slice(q.offset??0,(q.offset??0)+(q.limit??100));},getExpense:async id=>records.find(e=>e.id===id)!,createExpense:async(d,marker)=>{calls++;const id=String(calls);records.push({...d,id,notes:marker,deleted:false});if(calls===failAt)throw Error('timeout');return id;}};
+ return {provider,records,get calls(){return calls;},set failAt(v:number){failAt=v;},set scanFail(v:boolean){scanFail=v;}};
+}
+async function setup(){const f=fake(),store=new Store(':memory:'),s=new ExpenseService(f.provider,store),b=new BatchService(s);const ops=await Promise.all([1,2,3].map(i=>s.preview(draft(i))));const batch=await b.preview(ops.map(o=>o.id));return {f,store,s,b,ops,batch};}
+test('batch review does not write and approved batch verifies each item',async()=>{const {f,store,b,batch}=await setup();try{const review=await b.review(batch.id);assert.equal(f.calls,0);assert.equal((await b.execute(review)).complete,true);assert.equal(f.calls,3);assert.equal((await b.execute(await b.review(batch.id))).complete,true);assert.equal(f.calls,3);}finally{store.close();}});
+test('partial batch stops on ambiguous write, resumes only after reconciliation and new review',async()=>{const {f,store,s,b,ops,batch}=await setup();try{f.failAt=2;const first=await b.execute(await b.review(batch.id));assert.deepEqual(first.items.map(x=>x.state),['verified','unknown','previewed']);assert.equal(f.calls,2);await assert.rejects(b.review(batch.id));await s.reconcile(ops[1].id,'2');assert.equal((await b.execute(await b.review(batch.id))).complete,true);assert.equal(f.calls,3);}finally{store.close();}});
+test('new remote duplicates after review stop execution before write',async()=>{const {f,store,b,batch}=await setup();try{const review=await b.review(batch.id);f.records.push({...draft(1),id:'external',notes:'',deleted:false});const result=await b.execute(review);assert.equal(result.complete,false);assert.equal(f.calls,0);}finally{store.close();}});
+test('scan failures, duplicate operation IDs, wrong account and altered batch membership refused',async()=>{const {f,store,b,batch,ops}=await setup();try{await assert.rejects(b.preview([ops[0].id,ops[0].id]));const other=new BatchService(new ExpenseService({...f.provider,accountId:async()=> 'other'},store));await assert.rejects(other.status(batch.id));const review=await b.review(batch.id);await assert.rejects(b.execute({...review,entries:review.entries.slice(1)}));f.scanFail=true;await assert.rejects(b.review(batch.id));assert.equal(f.calls,0);}finally{store.close();}});
+test('similar distinct drafts trigger internal warning and newly created duplicate stops batch',async()=>{const f=fake(),store=new Store(':memory:'),s=new ExpenseService(f.provider,store),b=new BatchService(s);try{const a=await s.preview(draft(1)),c=await s.preview({...draft(1),sourceRef:'synthetic:other'});const batch=await b.preview([a.id,c.id]),review=await b.review(batch.id);assert.equal(review.withinBatch.length,1);const result=await b.execute(review);assert.equal(result.complete,false);assert.equal(f.calls,1);assert.equal(result.items[1].state,'previewed');}finally{store.close();}});
