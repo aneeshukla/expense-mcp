@@ -21,7 +21,8 @@
 - [x] Implement bounded remote duplicate review, order references and fuzzy matching inspired by Vishnu Jayavel; candidates are warnings.
 - [x] Implement bounded incremental sync with account/group-scoped watermark and deletion handling.
 - [ ] Test real provider pagination/deletion contract and resumable large histories.
-- [ ] Verify currency-specific precision, concurrent processes, crash recovery, existing remote duplicates and input validation.
+- [x] Implement zero/two-decimal currency validation, single-create duplicate recheck, private DB path checks and explicit interrupted-mutation recovery.
+- [ ] Verify hardening CI and finish live currency catalog, provider race/failure and full audit work.
 - [ ] Test against authorized sandbox or controlled personal account only after review.
 - [ ] Verify actual ChatGPT connection and user-mediated approval support.
 
