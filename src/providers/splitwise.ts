@@ -1,15 +1,16 @@
 import type { Draft, Expense, ExpenseProvider, Share } from '../domain.ts';
+import type { LoadedReceipt } from '../local-receipt.ts';
 const BASE='https://secure.splitwise.com/api/v3.0/';
 type Obj=Record<string,any>;
 function numericId(s:string,allowZero=false):number {if(!/^\d+$/.test(s)||!Number.isSafeInteger(Number(s))||Number(s)<(allowZero?0:1))throw new Error('Invalid Splitwise ID');return Number(s);}
-function normalize(e:Obj):Expense {if(!e||e.id==null||!Array.isArray(e.users))throw new Error('Unexpected Splitwise expense response');return {id:String(e.id),description:String(e.description),amount:String(e.cost),currency:String(e.currency_code),date:String(e.date),groupId:String(e.group_id??0),notes:String(e.details??''),deleted:!!e.deleted_at,updatedAt:typeof e.updated_at==='string'?e.updated_at:undefined,payment:typeof e.payment==='boolean'?e.payment:undefined,shares:e.users.map((u:Obj)=>({userId:String(u.user_id??u.user?.id),paid:String(u.paid_share),owed:String(u.owed_share)}))};}
+function normalize(e:Obj):Expense {if(!e||e.id==null||!Array.isArray(e.users))throw new Error('Unexpected Splitwise expense response');return {id:String(e.id),description:String(e.description),amount:String(e.cost),currency:String(e.currency_code),date:String(e.date),groupId:String(e.group_id??0),notes:String(e.details??''),deleted:!!e.deleted_at,updatedAt:typeof e.updated_at==='string'?e.updated_at:undefined,payment:typeof e.payment==='boolean'?e.payment:undefined,hasReceipt:e.receipt===null?false:e.receipt&&typeof e.receipt==='object'&&'original' in e.receipt?(e.receipt.original===null?false:typeof e.receipt.original==='string'?!!e.receipt.original:undefined):undefined,shares:e.users.map((u:Obj)=>({userId:String(u.user_id??u.user?.id),paid:String(u.paid_share),owed:String(u.owed_share)}))};}
 export class SplitwiseProvider implements ExpenseProvider {
   readonly id='splitwise'; private key:string;private request:typeof fetch;
   constructor(key:string,request:typeof fetch=fetch){if(!key)throw new Error('Set SPLITWISE_API_KEY securely');this.key=key;this.request=request;}
   capabilities(){return ['list_groups','list_friends','list_expenses','get_expense','search_expenses','check_duplicates','sync_expenses','list_cached_expenses','preview_expense','local_approved_create','reconcile','preview_update','preview_delete','preview_restore','preview_batch','get_batch_status'];}
-  private async call(path:string,query?:Record<string,string>,body?:Obj):Promise<Obj>{
+  private async call(path:string,query?:Record<string,string>,body?:Obj|FormData):Promise<Obj>{
     const url=new URL(path,BASE);if(query)url.search=new URLSearchParams(query).toString();
-    const res=await this.request(url,{method:body?'POST':'GET',headers:{Authorization:`Bearer ${this.key}`,Accept:'application/json',...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,redirect:'error',signal:AbortSignal.timeout(15000)});
+    const res=await this.request(url,{method:body?'POST':'GET',headers:{Authorization:`Bearer ${this.key}`,Accept:'application/json',...(body&&!(body instanceof FormData)?{'Content-Type':'application/json'}:{})},body:body instanceof FormData?body:body?JSON.stringify(body):undefined,redirect:'error',signal:AbortSignal.timeout(15000)});
     if(!res.ok)throw new Error(`Splitwise HTTP ${res.status}`);
     const reader=res.body?.getReader();if(!reader)throw new Error('Empty response');let size=0;const chunks:Uint8Array[]=[];while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>16*1024*1024){await reader.cancel();throw new Error('Response exceeds limit');}chunks.push(value);}const data=JSON.parse(Buffer.concat(chunks).toString('utf8'));
     if(!data||typeof data!=='object'||data.success===false||(data.errors&&Object.keys(data.errors).length))throw new Error('Splitwise rejected request');return data;
@@ -31,4 +32,10 @@ export class SplitwiseProvider implements ExpenseProvider {
   }
   async deleteExpense(id:string){const x=await this.call(`delete_expense/${numericId(id)}`,undefined,{});if(x.success!==true)throw Error('Deletion not confirmed');}
   async restoreExpense(id:string){const x=await this.call(`undelete_expense/${numericId(id)}`,undefined,{});if(x.success!==true)throw Error('Restoration not confirmed');}
+  async attachReceipt(id:string,receipt:LoadedReceipt){
+    const form=new FormData();
+    form.append('receipt',new Blob([new Uint8Array(receipt.bytes)],{type:receipt.meta.mimeType}),receipt.meta.filename);
+    const x=await this.call(`update_expense/${numericId(id)}`,undefined,form);
+    if(!Array.isArray(x.expenses)||x.expenses.length!==1||String(x.expenses[0].id)!==id||typeof x.expenses[0].receipt?.original!=='string'||!x.expenses[0].receipt.original)throw Error('Provider did not confirm attachment');
+  }
 }
