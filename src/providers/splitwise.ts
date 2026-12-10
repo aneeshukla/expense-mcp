@@ -7,7 +7,7 @@ function normalize(e:Obj):Expense {if(!e||e.id==null||!Array.isArray(e.users))th
 export class SplitwiseProvider implements ExpenseProvider {
   readonly id='splitwise'; private key:string;private request:typeof fetch;
   constructor(key:string,request:typeof fetch=fetch){if(!key)throw new Error('Set SPLITWISE_API_KEY securely');this.key=key;this.request=request;}
-  capabilities(){return ['list_groups','list_friends','list_expenses','get_expense','search_expenses','check_duplicates','sync_expenses','list_cached_expenses','preview_expense','local_approved_create','reconcile','preview_update','preview_delete','preview_restore','preview_batch','get_batch_status'];}
+  capabilities(){return ['list_groups','list_friends','list_expenses','get_expense','search_expenses','check_duplicates','sync_expenses','list_cached_expenses','preview_expense','local_approved_create','reconcile','preview_update','preview_delete','preview_restore','preview_batch','get_batch_status','find_recovery_candidates','local_receipt_attach'];}
   private async call(path:string,query?:Record<string,string>,body?:Obj|FormData):Promise<Obj>{
     const url=new URL(path,BASE);if(query)url.search=new URLSearchParams(query).toString();
     const res=await this.request(url,{method:body?'POST':'GET',headers:{Authorization:`Bearer ${this.key}`,Accept:'application/json',...(body&&!(body instanceof FormData)?{'Content-Type':'application/json'}:{})},body:body instanceof FormData?body:body?JSON.stringify(body):undefined,redirect:'error',signal:AbortSignal.timeout(15000)});
