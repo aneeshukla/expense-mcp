@@ -1,6 +1,6 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {ExpenseService} from './service.ts';
-import {checkDuplicates,similarity} from './search.ts';
+import {checkDuplicates,similarity,duplicateFingerprint} from './search.ts';
 import type {Draft} from './domain.ts';
 type Member={id:string;hash:string};
 type Batch={id:string;scope:string;payload:string;hash:string};
@@ -53,7 +53,7 @@ export class BatchService{
     const {batch,members}=await this.get(review.id);
     if(batch.hash!==review.hash||review.entries.length!==members.length||members.some((m,i)=>m.id!==review.entries[i].id||m.hash!==review.entries[i].hash))throw Error('Approval does not match batch');
     const stop=(reason:string)=>this.status(review.id).then(s=>({...s,stopped:reason}));
-    const candidateHash=(entries:ReviewEntry['duplicates'])=>digest([...entries].sort((a,b)=>a.expense.id.localeCompare(b.expense.id)));
+
     for(const entry of review.entries){
       const op=await this.service.status(entry.id);
       if(op.hash!==entry.hash)throw Error('Operation payload changed');
@@ -62,7 +62,7 @@ export class BatchService{
       // New candidates (including earlier members of this batch) need a new review.
       try{
         const scan=await checkDuplicates(this.service.provider,JSON.parse(op.payload));
-        if(!scan.complete||candidateHash(scan.candidates)!==candidateHash(entry.duplicates))return stop('Duplicate candidates changed or scan incomplete; review again');
+        if(!scan.complete||duplicateFingerprint(scan.candidates)!==duplicateFingerprint(entry.duplicates))return stop('Duplicate candidates changed or scan incomplete; review again');
       }catch{return stop('Duplicate scan failed; review again');}
       const result=await this.service.execute(op.id,op.hash);
       if(result.state!=='verified')return stop('Operation not verified; nothing further submitted');
