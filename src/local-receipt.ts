@@ -38,5 +38,5 @@ export function loadLocalReceipt(root:string,filename:string):LoadedReceipt{
 }
 export function verifyLocalReceipt(receipt:LoadedReceipt,expected:ReceiptMeta){
   const identity=identify(receipt.bytes);
-  return receipt.bytes.length===expected.size&&receipt.bytes.length<=MAX&&identity.mimeType===expected.mimeType&&identity.filename===expected.filename&&createHash('sha256').update(receipt.bytes).digest('hex')===expected.sha256;
+  return receipt.meta.sha256===expected.sha256&&receipt.meta.size===expected.size&&receipt.meta.mimeType===expected.mimeType&&receipt.meta.filename===expected.filename&&receipt.bytes.length===expected.size&&receipt.bytes.length<=MAX&&identity.mimeType===expected.mimeType&&identity.filename===expected.filename&&createHash('sha256').update(receipt.bytes).digest('hex')===expected.sha256;
 }
