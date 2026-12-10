@@ -11,7 +11,9 @@
 - [x] Pin upstream commit SHAs and review relevant search/cache modules.
 - [ ] Audit full upstream source.
 - [x] Implement bounded paginated expense search inspired by Chris Hall.
-- [ ] Port broader read/write coverage, receipt and batch features.
+- [x] Implement guarded expense description/amount/share updates and soft-delete/restore (synthetic tests; live provider contract unverified).
+- [ ] Implement receipt and batch features, additional mutation fields, and crash recovery for sending-state mutations.
+- [ ] Verify CI for mutation and privacy gate integration.
 - [x] Implement bounded remote duplicate review, order references and fuzzy matching inspired by Vishnu Jayavel; candidates are warnings.
 - [x] Implement bounded incremental sync with account/group-scoped watermark and deletion handling.
 - [ ] Test real provider pagination/deletion contract and resumable large histories.
