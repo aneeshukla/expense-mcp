@@ -1,14 +1,33 @@
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID, createHash } from 'node:crypto';
-import { mkdirSync, closeSync, openSync, lstatSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { mkdirSync, closeSync, openSync, lstatSync, realpathSync } from 'node:fs';
+import { dirname,isAbsolute,relative,resolve,sep } from 'node:path';
+import {fileURLToPath} from 'node:url';
 import type { Draft } from './domain.ts';
 export type State='previewed'|'sending'|'unknown'|'verified';
 export type Operation={id:string;scope:string;source_ref:string;payload:string;hash:string;state:State;remote_id:string|null;created:number;updated:number};
+function within(root:string,path:string){const rel=relative(root,path);return rel===''||(!isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+sep));}
+function privateEntry(path:string,directory=false){
+  const st=lstatSync(path);
+  if(st.isSymbolicLink()||(directory?!st.isDirectory():!st.isFile()||st.nlink!==1)||(process.getuid!==undefined&&st.uid!==process.getuid())||(process.platform!=='win32'&&(st.mode&0o077)!==0))throw Error('Runtime storage requires owner-only real files and directory');
+}
+function privateDatabase(path:string){
+  if(!isAbsolute(path))throw Error('Database path must be absolute');
+  const project=realpathSync(fileURLToPath(new URL('..',import.meta.url)));
+  if(within(project,resolve(path)))throw Error('Database must be outside project checkout');
+  mkdirSync(dirname(path),{recursive:true,mode:0o700});
+  privateEntry(dirname(path),true);
+  if(within(project,realpathSync(dirname(path))))throw Error('Database must be outside project checkout');
+  try{closeSync(openSync(path,'wx',0o600));}catch(e){if((e as NodeJS.ErrnoException).code!=='EEXIST')throw e;}
+  privateEntry(path);
+  for(const suffix of ['-wal','-shm','-journal']){
+    try{privateEntry(path+suffix);}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}
+  }
+}
 export class Store {
   readonly db:DatabaseSync;
   constructor(path:string){
-    if(path!==':memory:') {mkdirSync(dirname(path),{recursive:true,mode:0o700});try{closeSync(openSync(path,'wx',0o600));}catch(e){if((e as NodeJS.ErrnoException).code!=='EEXIST')throw e;}const s=lstatSync(path);if(!s.isFile()||(process.platform!=='win32'&&(s.mode&0o077)!==0))throw new Error('Database must be a private regular file (0600)');}
+    if(path!==':memory:')privateDatabase(path);
     this.db=new DatabaseSync(path);this.db.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
     CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY,scope TEXT NOT NULL,source_ref TEXT NOT NULL,payload TEXT NOT NULL,hash TEXT NOT NULL,state TEXT NOT NULL,remote_id TEXT,created INTEGER NOT NULL,updated INTEGER NOT NULL,UNIQUE(scope,source_ref));
     CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY,operation_id TEXT NOT NULL,state TEXT NOT NULL,at INTEGER NOT NULL);`);
