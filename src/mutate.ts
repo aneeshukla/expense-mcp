@@ -6,6 +6,7 @@ if(!id||!['execute','verify','cancel'].includes(mode)||!process.stdin.isTTY||!pr
 const s=service(),m=new MutationService(s.provider,s.store),rl=createInterface({input:process.stdin,output:process.stdout});
 try{
   const op=await m.status(id),plan=JSON.parse(op.payload);
+  if(plan.change.kind==='attach'&&mode==='execute')throw Error('Use the dedicated local receipt command');
   console.log(JSON.stringify({state:op.state,plan},null,2));
   const word=mode==='execute'?String(plan.change.kind).toUpperCase():mode==='verify'?'VERIFY':'CANCEL';
   if(await rl.question('Type '+word+' to '+(mode==='execute'?'submit this exact change to the provider':mode==='verify'?'read back an uncertain result':'discard the unsent preview')+': ')!==word){console.log('No action taken');}
