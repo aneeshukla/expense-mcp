@@ -83,11 +83,12 @@ export class MutationService{
     }catch{this.transition(id,'sending','unknown');}
     return this.row(id)!;
   }
-  async reconcile(id:string){
-    const o=await this.status(id);if(o.state!=='unknown')throw Error('Only unknown outcomes can be reconciled here');
+  async reconcile(id:string,interruptedProcessStopped=false){
+    const o=await this.status(id);if(o.state!=='unknown'&&!(o.state==='sending'&&interruptedProcessStopped))throw Error('Uncertain outcome requires review; interrupted sender must be stopped');
+    if(digest(o.payload)!==o.hash)throw Error('Mutation integrity failure');
     const p=JSON.parse(o.payload) as Plan;
     if(p.change.kind==='attach')throw Error('Receipt presence alone cannot reconcile an ambiguous upload; manual review required');
     if(!same(p.after,snapshot(await this.provider.getExpense(o.target)),false))throw Error('Desired state not observed; no retry permitted');
-    this.transition(id,'unknown','verified');return this.row(id)!;
+    this.transition(id,o.state,'verified');return this.row(id)!;
   }
 }
