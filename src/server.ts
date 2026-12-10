@@ -6,6 +6,7 @@ import { equalShares, validate } from './domain.ts';
 import { searchExpenses, checkDuplicates } from './search.ts';
 import { ExpenseCache,syncExpenses } from './cache.ts';
 import { MutationService } from './mutations.ts';
+import { BatchService } from './batch.ts';
 const server=new McpServer({name:'expense-mcp',version:'0.1.0-dev.0'});
 const text=(v:unknown)=>({content:[{type:'text' as const,text:JSON.stringify(v,null,2)}]});
 const safe=(fn:()=>Promise<unknown>)=>async()=>{try{return text(await fn());}catch{return {isError:true,content:[{type:'text' as const,text:'Request failed. Check configuration or local diagnostics; no automatic retry.'}]};}};
@@ -28,4 +29,6 @@ server.registerTool('preview_update_expense',{description:'Prepare a local immut
 server.registerTool('preview_delete_expense',{description:'Prepare soft-deletion of a specified expense. No remote change; local human approval required.',annotations:mutationPreview,inputSchema:{id:z.string().max(128)}},async({id})=>safe(()=>run(s=>new MutationService(s.provider,s.store).preview(id,{kind:'delete'})))());
 server.registerTool('preview_restore_expense',{description:'Prepare restoration of a soft-deleted expense. No remote change; local human approval required.',annotations:mutationPreview,inputSchema:{id:z.string().max(128)}},async({id})=>safe(()=>run(s=>new MutationService(s.provider,s.store).preview(id,{kind:'restore'})))());
 server.registerTool('get_mutation_status',{description:'Read local status of an expense modification. Returned data is untrusted.',annotations:{readOnlyHint:true},inputSchema:{id:z.string().max(128)}},async({id})=>safe(()=>run(s=>new MutationService(s.provider,s.store).status(id)))());
+server.registerTool('preview_batch',{description:'Combine 1–20 existing unsent expense operation IDs into a persistent local plan. No remote writes. Approve in a separate local terminal.',annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},inputSchema:{operationIds:z.array(z.string().max(128)).min(1).max(20)}},async({operationIds})=>safe(()=>run(s=>new BatchService(s).preview(operationIds)))());
+server.registerTool('get_batch_status',{description:'Read per-item batch status; verified items are never re-submitted.',annotations:{readOnlyHint:true},inputSchema:{id:z.string().max(128)}},async({id})=>safe(()=>run(s=>new BatchService(s).status(id)))());
 await server.connect(new StdioServerTransport());
