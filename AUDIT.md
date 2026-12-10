@@ -22,3 +22,6 @@ Scope: targeted review of our current currency arithmetic, create/approve/reconc
 - Full upstream code audit, dependency lockfile/reproducible packaging, static typecheck, full failure-mode testing and independent review remain open.
 
 Do not introduce real credentials or private records into GitHub or CI. Do not expose the current local stdio server as a public service.
+
+## Packaging preview
+Explicit npm file allowlist and Docker build context allowlist added. CI validates npm package contents with a dry run and attempts a non-root, network-disabled Docker MCP handshake using synthetic inputs. Package remains private; no npm or container registry release. Dependency resolution is not yet reproducibly locked and the base image is not digest-pinned. Do not treat this preview as a production deployment.
