@@ -1,6 +1,6 @@
 export type Share = { userId: string; paid: string; owed: string };
 export type Draft = { sourceRef: string; description: string; amount: string; currency: string; date: string; groupId: string; shares: Share[]; notes?: string };
-export type Expense = Omit<Draft, 'sourceRef'|'notes'> & { id: string; notes: string; deleted: boolean; updatedAt?:string; payment?:boolean };
+export type Expense = Omit<Draft, 'sourceRef'|'notes'> & { id: string; notes: string; deleted: boolean; updatedAt?:string; payment?:boolean; hasReceipt?:boolean };
 export interface ExpenseProvider {
   readonly id: string;
   accountId(): Promise<string>;
@@ -13,6 +13,7 @@ export interface ExpenseProvider {
   updateExpense?(id:string,patch:{description?:string;amount?:string;shares?:Share[]}):Promise<void>;
   deleteExpense?(id:string):Promise<void>;
   restoreExpense?(id:string):Promise<void>;
+  attachReceipt?(id:string,receipt:import('./local-receipt.ts').LoadedReceipt):Promise<void>;
 }
 export function cents(s: string): bigint {
   if (typeof s !== 'string' || !/^\d{1,12}(\.\d{1,2})?$/.test(s)) throw new Error('Amount must be a non-negative decimal string, at most two decimal places');
