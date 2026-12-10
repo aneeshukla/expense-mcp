@@ -16,6 +16,9 @@ The initial core tests and MCP startup smoke test passed on GitHub Actions. Live
 ## Search and duplicate review
 Use `search_expenses` for paginated filters and `check_duplicates` for possible matches against existing remote expenses. Before a local approved create, the CLI performs a fresh bounded scan and displays candidates; incomplete scans block creation. Candidates are warnings rather than automatic deletions or silent suppression. Matching is scoped to the selected group, currency and a seven-day window on either side; it cannot guarantee remote uniqueness. An optional stable `sourceRef` of `order:ID` matches an existing `Order #ID` in expense notes. Distinct known order references are excluded from fuzzy matches. Offset pagination is best-effort if history changes concurrently.
 
+## Incremental cache
+`sync_expenses` fetches an initial full group history and then uses provider update timestamps with a 60-second overlap. Deletions remove cached records; `list_cached_expenses` exposes the last successful sync time. A failed or capped fetch cannot advance the watermark. The default cap is 10,000 records per sync; offset pagination can still miss changes if remote ordering shifts during a scan, so periodically run a full refresh. The cache is not used as a substitute for the live duplicate scan before approval.
+
 See ROADMAP.md, SECURITY.md and NOTICE.md for scope, limitations and upstream attribution.
 
 Not affiliated with Splitwise. Each user must comply with https://dev.splitwise.com/ developer terms and use only authorized credentials. Do not replicate or compete with the provider's product or exceed its limits.
