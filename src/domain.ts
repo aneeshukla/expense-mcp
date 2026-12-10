@@ -1,6 +1,6 @@
 export type Share = { userId: string; paid: string; owed: string };
 export type Draft = { sourceRef: string; description: string; amount: string; currency: string; date: string; groupId: string; shares: Share[]; notes?: string };
-export type Expense = Omit<Draft, 'sourceRef'|'notes'> & { id: string; notes: string; deleted: boolean };
+export type Expense = Omit<Draft, 'sourceRef'|'notes'> & { id: string; notes: string; deleted: boolean; updatedAt?:string; payment?:boolean };
 export interface ExpenseProvider {
   readonly id: string;
   accountId(): Promise<string>;
@@ -10,6 +10,9 @@ export interface ExpenseProvider {
   listExpenses(query: {groupId?:string;limit?:number;offset?:number;datedAfter?:string;datedBefore?:string;updatedAfter?:string;updatedBefore?:string}): Promise<Expense[]>;
   getExpense(id: string): Promise<Expense>;
   createExpense(draft: Draft, marker: string): Promise<string>;
+  updateExpense?(id:string,patch:{description?:string;amount?:string;shares?:Share[]}):Promise<void>;
+  deleteExpense?(id:string):Promise<void>;
+  restoreExpense?(id:string):Promise<void>;
 }
 export function cents(s: string): bigint {
   if (typeof s !== 'string' || !/^\d{1,12}(\.\d{1,2})?$/.test(s)) throw new Error('Amount must be a non-negative decimal string, at most two decimal places');
