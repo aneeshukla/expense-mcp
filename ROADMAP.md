@@ -6,13 +6,15 @@
 - [x] Local interactive human approval; verify by remote ID; uncertain writes never blindly retried.
 - [x] Publish starter source.
 - [x] Verify initial CI and MCP transport.
-- [ ] Verify updated CI after search integration.
+- [x] Verify updated CI after search integration.
+- [ ] Verify CI after incremental cache integration.
 - [x] Pin upstream commit SHAs and review relevant search/cache modules.
 - [ ] Audit full upstream source.
 - [x] Implement bounded paginated expense search inspired by Chris Hall.
 - [ ] Port broader read/write coverage, receipt and batch features.
 - [x] Implement bounded remote duplicate review, order references and fuzzy matching inspired by Vishnu Jayavel; candidates are warnings.
-- [ ] Implement incremental sync with account-scoped watermark and deletion handling.
+- [x] Implement bounded incremental sync with account/group-scoped watermark and deletion handling.
+- [ ] Test real provider pagination/deletion contract and resumable large histories.
 - [ ] Verify currency-specific precision, concurrent processes, crash recovery, existing remote duplicates and input validation.
 - [ ] Test against authorized sandbox or controlled personal account only after review.
 - [ ] Verify actual ChatGPT connection and user-mediated approval support.
