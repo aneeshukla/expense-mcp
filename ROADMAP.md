@@ -15,7 +15,7 @@
 - [x] Implement sequential approved batch creation with stop-on-failure and resumable per-item status.
 - [x] Implement read-only recovery candidate discovery for uncertain creates and durable returned IDs.
 - [x] Implement guarded local-only first receipt attachment with file identity binding and presence verification.
-- [ ] Verify latest batch, recovery and receipt CI.
+- [x] Verify batch, recovery and receipt code CI (run 48452364806).
 - [ ] Implement receipt download/replacement, remote byte verification, additional mutation fields and crash recovery for sending-state mutations.
 - [x] Verify CI for mutation and privacy gate integration.
 - [x] Implement bounded remote duplicate review, order references and fuzzy matching inspired by Vishnu Jayavel; candidates are warnings.
