@@ -7,7 +7,7 @@ export interface ExpenseProvider {
   capabilities(): string[];
   listGroups(): Promise<unknown[]>;
   listFriends(): Promise<unknown[]>;
-  listExpenses(query: {groupId?:string;limit?:number;offset?:number;datedAfter?:string;datedBefore?:string}): Promise<Expense[]>;
+  listExpenses(query: {groupId?:string;limit?:number;offset?:number;datedAfter?:string;datedBefore?:string;updatedAfter?:string;updatedBefore?:string}): Promise<Expense[]>;
   getExpense(id: string): Promise<Expense>;
   createExpense(draft: Draft, marker: string): Promise<string>;
 }
