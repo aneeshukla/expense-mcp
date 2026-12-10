@@ -5,10 +5,14 @@
 - [x] Exact decimal shares, persistent reservations and account scope.
 - [x] Local interactive human approval; verify by remote ID; uncertain writes never blindly retried.
 - [x] Publish starter source.
-- [ ] Verify CI and MCP transport.
-- [ ] Pin upstream commit SHAs and audit full upstream source.
-- [ ] Port broad read/write coverage, expense search, receipt and batch features from Chris Hall.
-- [ ] Port incremental sync, order references and fuzzy matching from Vishnu Jayavel; fuzzy matches must be warnings, not silent blocks.
+- [x] Verify initial CI and MCP transport.
+- [ ] Verify updated CI after search integration.
+- [x] Pin upstream commit SHAs and review relevant search/cache modules.
+- [ ] Audit full upstream source.
+- [x] Implement bounded paginated expense search inspired by Chris Hall.
+- [ ] Port broader read/write coverage, receipt and batch features.
+- [x] Implement bounded remote duplicate review, order references and fuzzy matching inspired by Vishnu Jayavel; candidates are warnings.
+- [ ] Implement incremental sync with account-scoped watermark and deletion handling.
 - [ ] Verify currency-specific precision, concurrent processes, crash recovery, existing remote duplicates and input validation.
 - [ ] Test against authorized sandbox or controlled personal account only after review.
 - [ ] Verify actual ChatGPT connection and user-mediated approval support.
