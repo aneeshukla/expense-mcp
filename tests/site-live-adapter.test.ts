@@ -208,3 +208,50 @@ test('v16 update review displays before and after; lost read-back stays uncertai
     const result=await chat.confirm(p.id);assert.equal(result.state,'unknown');assert.equal(result.verified,false);assert.equal(f.count,1);
   }finally{f.db.db.close();}
 });
+
+test('delegated write requires private owner opt-in and exact stored plan, not a model approval flag',async()=>{
+  const f=await fixture();try{
+    const p=await f.adapter.previewCreate(draft);
+    const chat=new ChatBookkeeping(f.db,f.provider,f.host);
+    let optIn=false;
+    const delegated={...f.host,ownerDelegationEnabled:async()=>optIn};
+    f.approval=false;
+    await assert.rejects(chat.executeDelegated(p.id,p.plan,delegated));assert.equal(f.count,0);
+    optIn=true;
+    const tampered=structuredClone(p.plan);
+    if(tampered.kind!=='create')throw Error('fixture');
+    tampered.draft.description='Unexpected change';
+    await assert.rejects(chat.executeDelegated(p.id,tampered,delegated));assert.equal(f.count,0);
+    await assert.rejects(f.adapter.approveAndExecute(p.id));assert.equal(f.count,0);
+    f.enabled=false;await assert.rejects(chat.executeDelegated(p.id,p.plan,delegated));f.enabled=true;
+    const result=await chat.executeDelegated(p.id,p.plan,delegated);
+    assert.equal(result.verified,true);assert.equal(result.items[0].receipt?.expenseId,'101');assert.equal(f.count,1);
+    await assert.rejects(chat.executeDelegated(p.id,p.plan,delegated));assert.equal(f.count,1);
+    await assert.rejects(f.adapter.previewCreate(draft));assert.equal(f.count,1);
+  }finally{f.db.db.close();}
+});
+test('delegation is bound to owner/account and rechecked before mutation',async()=>{
+  const f=await fixture();try{
+    const p=await f.adapter.previewCreate(draft);
+    const chat=new ChatBookkeeping(f.db,f.provider,f.host);
+    const wrong={...f.host,requireOwner:async()=>({owner:'different-owner',account:'1'}),ownerDelegationEnabled:async()=>true};
+    await assert.rejects(chat.executeDelegated(p.id,p.plan,wrong));
+    let enabled=true;const delegated={...f.host,ownerDelegationEnabled:async()=>enabled};
+    const read=f.provider.listGroups.bind(f.provider);
+    f.provider.listGroups=async()=>{const result=await read();enabled=false;return result;};
+    const result=await chat.executeDelegated(p.id,p.plan,delegated);
+    assert.equal(result.state,'blocked');assert.equal(result.verified,false);assert.equal(f.count,0);
+  }finally{f.db.db.close();}
+});
+test('delegated write still locks account when mandatory read-back fails',async()=>{
+  const f=await fixture();try{
+    const p=await f.adapter.previewCreate(draft);
+    const chat=new ChatBookkeeping(f.db,f.provider,f.host);
+    const delegated={...f.host,ownerDelegationEnabled:async()=>true};
+    f.emptyReadback=true;
+    const result=await chat.executeDelegated(p.id,p.plan,delegated);
+    assert.equal(result.state,'unknown');assert.equal(result.verified,false);
+    assert.equal(result.items[0].receipt,undefined);assert.equal(f.count,1);
+    await assert.rejects(chat.executeDelegated(p.id,p.plan,delegated));assert.equal(f.count,1);
+  }finally{f.db.db.close();}
+});
