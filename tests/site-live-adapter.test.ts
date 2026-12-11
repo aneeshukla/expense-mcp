@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {SiteExecutionAdapter} from '../integrations/sites/live-adapter.ts';
+import {InChatConfirmation} from '../integrations/sites/in-chat-confirmation.ts';
 import {ChatBookkeeping,renderReviewSummary} from '../integrations/sites/chat-bookkeeping.ts';
 import type {Database,Statement,Host} from '../integrations/sites/live-adapter.ts';
 import type {ExpenseProvider,Draft,Expense} from '../src/domain.ts';
@@ -165,5 +166,45 @@ test('v14 fallback shows readable shares without exposing raw source references 
     assert.ok(!html.includes('<script>'));
     assert.ok(!html.includes(draft.sourceRef));
     assert.equal(f.count,0);
+  }finally{f.db.db.close();}
+});
+
+test('v16 requires real interactive capability and explicit accept, then returns verified receipt',async()=>{
+  const f=await fixture();try{
+    const p=await f.adapter.previewCreate(draft);
+    let enabled=false,reply:unknown={action:'accept',content:{confirm:true}},calls=0;
+    const chat=new InChatConfirmation(f.db,f.provider,{...f.host,canElicitOwnerConfirmation:async()=>enabled,
+      reviewNames:async()=>({'1':'Demo owner','2':'Demo friend'}),
+      elicitOwnerConfirmation:async(form,review)=>{calls++;assert.equal(review.digest,p.digest);assert.ok(form.message.includes('INR 10.01'));assert.ok(form.message.includes('Demo friend'));assert.equal(f.count,0);return reply;}});
+    assert.equal((await chat.confirm(p.id)).state,'approval_unavailable');assert.equal(calls,0);
+    enabled=true;
+    for(const bad of [{action:'decline'},{action:'cancel'},{action:'accept',content:{confirm:false}},{action:'accept',content:{confirm:'true'}},{confirmed:true}]){
+      reply=bad;assert.equal((await chat.confirm(p.id)).state,'not_approved');assert.equal(f.count,0);
+    }
+    reply={action:'accept',content:{confirm:true}};
+    const result=await chat.confirm(p.id);assert.equal(result.verified,true);assert.equal(f.count,1);
+    assert.ok('items' in result&&result.items[0].receipt?.expenseId==='101');
+    await assert.rejects(chat.confirm(p.id));assert.equal(f.count,1);
+  }finally{f.db.db.close();}
+});
+test('v16 timeout, disabled switch or changed identity after confirmation cannot write',async()=>{
+  const f=await fixture();try{
+    const p=await f.adapter.previewCreate(draft);
+    let behavior='timeout';
+    const chat=new InChatConfirmation(f.db,f.provider,{...f.host,canElicitOwnerConfirmation:async()=>true,
+      elicitOwnerConfirmation:async()=>{if(behavior==='timeout')throw Error('no response');if(behavior==='identity')f.owner='other';else f.enabled=false;return {action:'accept',content:{confirm:true}};}});
+    assert.equal((await chat.confirm(p.id)).state,'approval_unavailable');
+    behavior='identity';assert.equal((await chat.confirm(p.id)).state,'approval_unavailable');f.owner='owner-a';
+    behavior='disabled';assert.equal((await chat.confirm(p.id)).state,'approval_unavailable');
+    assert.equal(f.count,0);
+  }finally{f.db.db.close();}
+});
+test('v16 update review displays before and after; lost read-back stays uncertain',async()=>{
+  const f=await fixture();try{
+    const p=await f.adapter.previewExisting('10','update',{description:'Changed demo'});
+    const chat=new InChatConfirmation(f.db,f.provider,{...f.host,canElicitOwnerConfirmation:async()=>true,
+      elicitOwnerConfirmation:async(form)=>{assert.ok(form.message.includes('Existing demo'));assert.ok(form.message.includes('Changed demo'));assert.equal(f.count,0);return {action:'accept',content:{confirm:true}};}});
+    f.emptyReadback=true;
+    const result=await chat.confirm(p.id);assert.equal(result.state,'unknown');assert.equal(result.verified,false);assert.equal(f.count,1);
   }finally{f.db.db.close();}
 });
