@@ -1,0 +1,91 @@
+// v14: chat-friendly verified receipts over the existing v12 execution journal.
+// This module does not implement or assume a native ChatGPT approval protocol.
+// The private host MUST authenticate and authorize the exact action, using trusted
+// runtime evidence or a genuine owner-operated review. Never accept model flags.
+import {SiteExecutionAdapter} from './live-adapter.ts';
+import type {Database,Host} from './live-adapter.ts';
+import {prepareCreate,prepareBatch,planDigest} from './expense-plans.ts';
+import type {Plan} from './expense-plans.ts';
+import type {Draft,Expense,ExpenseProvider} from '../../src/domain.ts';
+import {validate} from '../../src/domain.ts';
+
+type Identity=Awaited<ReturnType<Host['requireOwner']>>;
+type Review=Awaited<ReturnType<SiteExecutionAdapter['review']>>;
+type Status=Awaited<ReturnType<SiteExecutionAdapter['status']>>;
+export interface NativeCreateHost extends Host {
+  // Server-owned callback; validate actual native authorization of the complete
+  // canonical plan, owner/account, expiry and request nonce, consume it once.
+  // If native evidence is unavailable, return false (NOT merely authenticated).
+  consumeNativeCreateApproval(plan:Plan,identity:Identity):Promise<boolean>;
+}
+export type Receipt={expenseId:string;description:string;amount:string;currency:string;date:string;groupId:string;deleted:boolean;shares:{userId:string;paid:string;owed:string}[]};
+export type ChatResult={operationId:string;state:string;verified:boolean;items:{index:number;state:string;receipt?:Receipt;remoteId?:string}[];message:string};
+
+function receipt(e:Expense):Receipt{
+  if(e.payment!==false||typeof e.deleted!=='boolean'||!e.id)throw Error('Unverified expense');
+  const d=validate({sourceRef:'receipt',description:e.description,amount:e.amount,currency:e.currency,date:new Date(e.date).toISOString(),groupId:e.groupId,shares:e.shares});
+  return {expenseId:e.id,description:d.description,amount:d.amount,currency:d.currency,date:d.date,groupId:d.groupId,deleted:e.deleted,shares:d.shares};
+}
+function trackedProvider(provider:ExpenseProvider){
+  const actual=new Map<string,Expense>();
+  const wrapped=new Proxy(provider,{get(target,key){
+    if(key==='getExpense')return async(id:string)=>{const e=await target.getExpense(id);if(e.id!==id)throw Error('Provider returned wrong target');actual.set(id,structuredClone(e));return e;};
+    const v=Reflect.get(target,key,target);return typeof v==='function'?v.bind(target):v;
+  }});
+  return {wrapped,actual};
+}
+function result(s:Status,actual:Map<string,Expense>):ChatResult{
+  const items=s.items.map(i=>{
+    const item:{index:number;state:string;receipt?:Receipt;remoteId?:string}={index:i.index,state:i.state,remoteId:i.remoteId};
+    // Never display a requested draft or pre-write snapshot as the actual result.
+    if(i.state==='verified'&&i.remoteId&&actual.has(i.remoteId)){
+      try{item.receipt=receipt(actual.get(i.remoteId)!);}catch{/* Missing receipt is not fabricated. */}
+    }
+    return item;
+  });
+  const verified=s.state==='verified'&&items.length>0&&items.every(i=>i.state==='verified'&&i.receipt);
+  const message=verified?'Expense change completed and independently read back from Splitwise.'
+    :s.state==='unknown'||s.state==='sending'?'Outcome uncertain. Do not retry; use read-only reconciliation.'
+    :s.state==='verified'?'Previously verified operation; fresh receipt unavailable in this invocation.'
+    :s.state==='partial'?'Batch partially completed. No unverified item is reported as successful.'
+    :'No successful change verified in this invocation.';
+  return {operationId:s.id,state:s.state,verified,items,message};
+}
+export class ChatBookkeeping {
+  private db:Database;private provider:ExpenseProvider;private host:Host;
+  constructor(db:Database,provider:ExpenseProvider,host:Host){this.db=db;this.provider=provider;this.host=host;}
+  // Existing staged update/delete/restore/create/batch: invoke only through a
+  // trusted owner action. v12 still validates the exact persisted review and CAS.
+  async executeReviewed(operationId:string,digest:string):Promise<ChatResult>{
+    const {wrapped,actual}=trackedProvider(this.provider);
+    const a=new SiteExecutionAdapter(this.db,wrapped,this.host);
+    const reviewed=await a.review(operationId);
+    if(reviewed.digest!==digest)throw Error('Review changed');
+    const s=await a.approveAndExecute(operationId);
+    return result(s,actual);
+  }
+  // Optional direct create/batch flow for a host with verifiable native approval.
+  // No generic approval endpoint is exposed. Owner UI fallback is unchanged.
+  async createApprovedInChat(input:Draft|Draft[],native:NativeCreateHost):Promise<ChatResult>{
+    const plan=Array.isArray(input)?prepareBatch(input):prepareCreate(input);
+    const i=await this.host.requireOwner(),ni=await native.requireOwner();
+    if(!i.owner||!i.account||i.owner!==ni.owner||i.account!==ni.account||!await this.host.writesEnabled()||!await native.writesEnabled())throw Error('Write authorization unavailable');
+    if(!await native.consumeNativeCreateApproval(plan,i))throw Error('Trusted native approval unavailable; use the existing owner review');
+    const expected=await planDigest(plan);
+    const {wrapped,actual}=trackedProvider(this.provider);
+    let bound:Review|undefined;
+    // Only this request can authorize the one exact persisted review, derived
+    // from an already consumed, independently verified native authorization.
+    const scoped:Host={
+      requireOwner:()=>this.host.requireOwner(),
+      writesEnabled:async()=>await this.host.writesEnabled()&&await native.writesEnabled(),
+      verifyOwnerReview:async(r,identity)=>!!bound&&r.id===bound.id&&r.digest===bound.digest&&r.expires===bound.expires&&Date.now()<r.expires&&identity.owner===i.owner&&identity.account===i.account&&await planDigest(r.plan)===expected
+    };
+    const a=new SiteExecutionAdapter(this.db,wrapped,scoped);
+    // The original v12 validator rejects non-bookkeeping fields and future dates.
+    const staged=Array.isArray(input)?await a.previewBatch(input):await a.previewCreate(input);
+    bound=await a.review(staged.id);
+    if(await planDigest(bound.plan)!==expected)throw Error('Plan changed');
+    return result(await a.approveAndExecute(staged.id),actual);
+  }
+}
