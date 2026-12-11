@@ -18,6 +18,12 @@ export interface NativeCreateHost extends Host {
   // If native evidence is unavailable, return false (NOT merely authenticated).
   consumeNativeCreateApproval(plan:Plan,identity:Identity):Promise<boolean>;
 }
+// A private owner may grant this authenticated MCP connection narrowly scoped
+// bookkeeping authority. This is a standing access-control decision, NOT proof
+// that a particular chat message or confirmation was received.
+export interface DelegatedWriteHost extends Host {
+  ownerDelegationEnabled(identity:Identity):Promise<boolean>;
+}
 export type Receipt={expenseId:string;description:string;amount:string;currency:string;date:string;groupId:string;deleted:boolean;shares:{userId:string;paid:string;owed:string}[]};
 export type ChatResult={operationId:string;state:string;verified:boolean;items:{index:number;state:string;receipt?:Receipt;remoteId?:string}[];message:string};
 
@@ -62,6 +68,40 @@ export class ChatBookkeeping {
     const reviewed=await a.review(operationId);
     if(reviewed.digest!==digest)throw Error('Review changed');
     const s=await a.approveAndExecute(operationId);
+    return result(s,actual);
+  }
+  // The exact staged plan must be passed to this write action so the client can
+  // show the actual change rather than an opaque operation ID. The private
+  // host owns delegation settings and authentication; model args cannot enable it.
+  async executeDelegated(operationId:string,expectedPlan:Plan,delegated:DelegatedWriteHost):Promise<ChatResult>{
+    const identity=await this.host.requireOwner();
+    const other=await delegated.requireOwner();
+    if(!identity.owner||!identity.account||identity.owner!==other.owner||identity.account!==other.account)throw Error('Owner mismatch');
+    const permitted=async()=>{
+      const current=await delegated.requireOwner();
+      return current.owner===identity.owner&&current.account===identity.account&&await this.host.writesEnabled()&&await delegated.writesEnabled()&&await delegated.ownerDelegationEnabled(identity);
+    };
+    if(!await permitted())throw Error('Owner delegation disabled');
+    const scoped:Host={
+      requireOwner:()=>this.host.requireOwner(),
+      writesEnabled:permitted,
+      verifyOwnerReview:async()=>false // Never fabricate a human review.
+    };
+    const {wrapped,actual}=trackedProvider(this.provider);
+    const a=new SiteExecutionAdapter(this.db,wrapped,scoped);
+    const reviewed=await a.review(operationId);
+    // Sort object keys only. Array order, field types and every field value must
+    // match the immutable staged plan. Never execute the caller's payload.
+    const canonical=(v:unknown):string=>{
+      if(v===null||typeof v==='string'||typeof v==='boolean'||typeof v==='number')return JSON.stringify(v);
+      if(Array.isArray(v))return '['+v.map(canonical).join(',')+']';
+      if(typeof v==='object'&&v!==null){const o=v as Record<string,unknown>;return '{'+Object.keys(o).sort().map(k=>JSON.stringify(k)+':'+canonical(o[k])).join(',')+'}';}
+      throw Error('Non-JSON plan');
+    };
+    const expected=canonical(reviewed.plan);
+    if(canonical(expectedPlan)!==expected)throw Error('Plan changed');
+    const s=await a.executeWithOwnerDelegation(operationId,reviewed.digest,async(r,i)=>
+      i.owner===identity.owner&&i.account===identity.account&&r.id===reviewed.id&&r.digest===reviewed.digest&&r.expires===reviewed.expires&&Date.now()<r.expires&&canonical(r.plan)===expected&&await permitted());
     return result(s,actual);
   }
   // Optional direct create/batch flow for a host with verifiable native approval.
