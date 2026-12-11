@@ -96,3 +96,13 @@ test('cancel releases only unsent sources; expired approval cannot execute',asyn
     f.db.db.prepare('UPDATE emcp_v12_operations SET expires=0 WHERE id=?').run(q.id);await assert.rejects(f.adapter.approveAndExecute(q.id));assert.equal(f.count,0);
   }finally{f.db.db.close();}
 });
+
+test('unknown creation can only be unlocked by matching observed remote ID and marker',async()=>{
+  const f=await fixture();try{
+    const p=await f.adapter.previewCreate(draft);f.failAfterWrite=true;
+    assert.equal((await f.adapter.approveAndExecute(p.id)).state,'unknown');
+    await assert.rejects(f.adapter.reconcileUnknown(p.id,'10'));
+    assert.equal((await f.adapter.reconcileUnknown(p.id,'101')).state,'verified');
+    assert.equal(f.count,1);
+  }finally{f.db.db.close();}
+});
