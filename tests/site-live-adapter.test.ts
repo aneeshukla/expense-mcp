@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {SiteExecutionAdapter} from '../integrations/sites/live-adapter.ts';
+import {ChatBookkeeping} from '../integrations/sites/chat-bookkeeping.ts';
 import type {Database,Statement,Host} from '../integrations/sites/live-adapter.ts';
 import type {ExpenseProvider,Draft,Expense} from '../src/domain.ts';
 
@@ -41,7 +42,7 @@ async function fixture(){
   };
   const host:Host={requireOwner:async()=>{if(!owner)throw Error('not owner');return {owner,account};},writesEnabled:async()=>enabled,verifyOwnerReview:async()=>approval};
   const adapter=new SiteExecutionAdapter(db,provider,host);await adapter.migrate();
-  return {db,adapter,rows,get count(){return count;},set approval(v:boolean){approval=v;},set enabled(v:boolean){enabled=v;},set owner(v:string){owner=v;},set account(v:string){account=v;},set providerAccount(v:string){providerAccount=v;},set failAfterWrite(v:boolean){failAfterWrite=v;},set failBeforeWrite(v:boolean){failBeforeWrite=v;},set emptyReadback(v:boolean){emptyReadback=v;},set failAt(v:number){failAt=v;}};
+  return {db,adapter,provider,host,rows,get count(){return count;},set approval(v:boolean){approval=v;},set enabled(v:boolean){enabled=v;},set owner(v:string){owner=v;},set account(v:string){account=v;},set providerAccount(v:string){providerAccount=v;},set failAfterWrite(v:boolean){failAfterWrite=v;},set failBeforeWrite(v:boolean){failBeforeWrite=v;},set emptyReadback(v:boolean){emptyReadback=v;},set failAt(v:number){failAt=v;}};
 }
 test('owner review required; exact create verified, approval replay and source duplicates blocked',async()=>{
   const f=await fixture();try{
@@ -104,5 +105,52 @@ test('unknown creation can only be unlocked by matching observed remote ID and m
     await assert.rejects(f.adapter.reconcileUnknown(p.id,'10'));
     assert.equal((await f.adapter.reconcileUnknown(p.id,'101')).state,'verified');
     assert.equal(f.count,1);
+  }finally{f.db.db.close();}
+});
+
+test('v14 native creation fails closed without trusted approval and returns actual receipt after approval',async()=>{
+  const f=await fixture();try{
+    const chat=new ChatBookkeeping(f.db,f.provider,f.host);
+    let consumed=false;
+    const native={...f.host,consumeNativeCreateApproval:async()=>false};
+    await assert.rejects(chat.createApprovedInChat(draft,native));
+    assert.equal(f.count,0);
+    const approved={...f.host,consumeNativeCreateApproval:async(plan:unknown)=>{if(consumed)return false;consumed=true;return (plan as {kind:string}).kind==='create';}};
+    const r=await chat.createApprovedInChat(draft,approved);
+    assert.equal(r.verified,true);assert.equal(r.items[0].receipt?.expenseId,'101');
+    assert.equal(r.items[0].receipt?.amount,'10.01');assert.deepEqual(r.items[0].receipt?.shares,draft.shares);
+    assert.equal(f.count,1);
+    await assert.rejects(chat.createApprovedInChat(draft,approved));assert.equal(f.count,1);
+    await assert.rejects(chat.createApprovedInChat(draft,{...native,consumeNativeCreateApproval:async()=>true}));assert.equal(f.count,1);
+  }finally{f.db.db.close();}
+});
+test('v14 reviewed change respects digest and owner gate, reports actual revised record',async()=>{
+  const f=await fixture();try{
+    const chat=new ChatBookkeeping(f.db,f.provider,f.host);
+    const p=await f.adapter.previewExisting('10','update',{description:'Corrected demo'});
+    await assert.rejects(chat.executeReviewed(p.id,'wrong'));f.approval=false;
+    await assert.rejects(chat.executeReviewed(p.id,p.digest));assert.equal(f.count,0);
+    f.approval=true;const r=await chat.executeReviewed(p.id,p.digest);
+    assert.equal(r.verified,true);assert.equal(r.items[0].receipt?.description,'Corrected demo');
+    assert.equal(f.count,1);
+  }finally{f.db.db.close();}
+});
+test('v14 failed read-back never presents requested draft as verified expense',async()=>{
+  const f=await fixture();try{
+    const chat=new ChatBookkeeping(f.db,f.provider,f.host);
+    const p=await f.adapter.previewCreate(draft);f.emptyReadback=true;
+    const r=await chat.executeReviewed(p.id,p.digest);
+    assert.equal(r.state,'unknown');assert.equal(r.verified,false);
+    assert.equal(r.items[0].receipt,undefined);assert.equal(f.count,1);
+  }finally{f.db.db.close();}
+});
+test('v14 partial batch shows only verified item receipt',async()=>{
+  const f=await fixture();try{
+    const chat=new ChatBookkeeping(f.db,f.provider,f.host);
+    const p=await f.adapter.previewBatch([draft,{...draft,sourceRef:'fixture-b',description:'Demo train'}]);
+    f.failAt=2;const r=await chat.executeReviewed(p.id,p.digest);
+    assert.equal(r.verified,false);assert.equal(r.state,'unknown');
+    assert.equal(r.items[0].receipt?.amount,'10.01');assert.equal(r.items[1].receipt,undefined);
+    assert.equal(f.count,2);
   }finally{f.db.db.close();}
 });
