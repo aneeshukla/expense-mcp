@@ -173,4 +173,25 @@ export class SiteExecutionAdapter {
     }
     return this.status(id);
   }
+
+  // Owner-only read-back of an ambiguous outcome. No provider mutation or retry.
+  // Interrupted 'sending' rows require separate operator investigation and proof
+  // the executor is stopped; never automatically unlock them.
+  async reconcileUnknown(id:string,observedRemoteId?:string){
+    const i=await this.verifiedIdentity(),r=await this.row(id,i);
+    if(r.state!=='unknown')throw Error('Only unknown outcomes can be reconciled');
+    const {plan,preserved}=JSON.parse(r.payload) as Envelope,items=JSON.parse(r.progress) as Item[],drafts=itemsFor(plan);
+    const item=items.find(x=>x.state==='unknown');
+    if(!item||items.filter(x=>x.state==='unknown').length!==1)throw Error('Ambiguous journal');
+    const target=drafts.length?(item.remoteId??observedRemoteId):('before' in plan?plan.before.id:undefined);
+    if(!target||!validRemoteId(target)||(observedRemoteId!==undefined&&observedRemoteId!==target))throw Error('Exact observed provider ID required');
+    const actual=await this.provider.getExpense(target);
+    const verified=drafts.length?verifyCreated(drafts[item.index],actual,target,'[expense-mcp:'+id+':'+item.index+']'):matchesAfter(plan,actual)&&await retained(actual)===preserved;
+    if(!verified)throw Error('Desired state not independently verified; do not retry');
+    item.remoteId=target;item.state='verified';
+    const next=items.every(x=>x.state==='verified')?'verified':'partial';
+    const result=await this.db.prepare("UPDATE emcp_v12_operations SET state=?,progress=? WHERE id=? AND owner=? AND account=? AND state='unknown' AND progress=?").bind(next,JSON.stringify(items),id,i.owner,i.account,r.progress).run();
+    if(!result.success||result.meta.changes!==1)throw Error('Concurrent reconciliation');
+    return this.status(id);
+  }
 }
