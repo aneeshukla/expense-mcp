@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {SiteExecutionAdapter} from '../integrations/sites/live-adapter.ts';
-import {ChatBookkeeping} from '../integrations/sites/chat-bookkeeping.ts';
+import {ChatBookkeeping,renderReviewSummary} from '../integrations/sites/chat-bookkeeping.ts';
 import type {Database,Statement,Host} from '../integrations/sites/live-adapter.ts';
 import type {ExpenseProvider,Draft,Expense} from '../src/domain.ts';
 
@@ -152,5 +152,18 @@ test('v14 partial batch shows only verified item receipt',async()=>{
     assert.equal(r.verified,false);assert.equal(r.state,'unknown');
     assert.equal(r.items[0].receipt?.amount,'10.01');assert.equal(r.items[1].receipt,undefined);
     assert.equal(f.count,2);
+  }finally{f.db.db.close();}
+});
+
+test('v14 fallback shows readable shares without exposing raw source references or HTML',async()=>{
+  const f=await fixture();try{
+    const p=await f.adapter.previewCreate({...draft,description:'<script>test</script>'});
+    const html=renderReviewSummary(p.plan,{'1':'Demo & owner','2':'Demo friend'});
+    assert.ok(html.includes('&lt;script&gt;test&lt;/script&gt;'));
+    assert.ok(html.includes('Demo &amp; owner'));
+    assert.ok(html.includes('5.01'));
+    assert.ok(!html.includes('<script>'));
+    assert.ok(!html.includes(draft.sourceRef));
+    assert.equal(f.count,0);
   }finally{f.db.db.close();}
 });
