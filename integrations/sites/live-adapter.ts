@@ -123,12 +123,22 @@ export class SiteExecutionAdapter {
     }
     throw Error('Incomplete duplicate scan');
   }
-  // Server-side owner review handler only. No model-callable commit/approve route.
+  // Server-side owner review handler only. Existing v15 authorization unchanged.
   async approveAndExecute(id:string){
+    return this.executeAuthorized(id,(review,identity)=>this.host.verifyOwnerReview(review,identity));
+  }
+  // Explicitly separate delegated owner authorization from proof of a human
+  // review. Only a trusted host can supply this policy callback. Never accept
+  // a model-provided approval flag or expose this generic method as a tool.
+  async executeWithOwnerDelegation(id:string,expectedDigest:string,authorize:(review:Review,identity:Identity)=>Promise<boolean>){
+    return this.executeAuthorized(id,(review,identity)=>review.digest===expectedDigest?authorize(review,identity):Promise.resolve(false),expectedDigest);
+  }
+  private async executeAuthorized(id:string,authorize:(review:Review,identity:Identity)=>Promise<boolean>,expectedDigest?:string){
     const i=await this.identity(),r=await this.row(id,i);
+    if(expectedDigest!==undefined&&r.digest!==expectedDigest)throw Error('Plan changed');
     if(r.state!=='previewed')return this.status(id);
     const {plan,preserved}=JSON.parse(r.payload) as Envelope,review={id,digest:r.digest,expires:r.expires,plan};
-    if(Date.now()>=r.expires||!await this.host.writesEnabled()||!await this.host.verifyOwnerReview(review,i))throw Error('Owner approval unavailable');
+    if(Date.now()>=r.expires||!await this.host.writesEnabled()||!await authorize(review,i))throw Error('Owner authorization unavailable');
     // The single account lock and CAS are atomic in D1; an unknown outcome
     // blocks all further writes for the account until operator reconciliation.
     const claim=await this.db.prepare("UPDATE emcp_v12_operations SET state='sending' WHERE id=? AND owner=? AND account=? AND digest=? AND state='previewed' AND expires>?").bind(id,i.owner,i.account,r.digest,Date.now()).run();
