@@ -89,3 +89,17 @@ export class ChatBookkeeping {
     return result(await a.approveAndExecute(staged.id),actual);
   }
 }
+
+// Optional human-readable fallback view; never renders notes, source references,
+// raw payloads, or untrusted HTML. The host retains its existing form/CSRF handler.
+export function renderReviewSummary(plan:Plan,names:Readonly<Record<string,string>>={}):string{
+  const esc=(x:unknown)=>String(x).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+  const label=(id:string)=>Object.hasOwn(names,id)&&typeof names[id]==='string'?names[id]:'Participant '+id;
+  const entry=(d:Pick<Draft,'description'|'amount'|'currency'|'date'|'groupId'|'shares'>,heading:string)=>{
+    const rows=d.shares.map(s=>'<tr><td>'+esc(label(s.userId))+'</td><td>'+esc(s.paid)+'</td><td>'+esc(s.owed)+'</td></tr>').join('');
+    return '<section><h3>'+esc(heading)+'</h3><p><strong>'+esc(d.description)+'</strong> — '+esc(d.currency)+' '+esc(d.amount)+'</p><p>'+esc(d.date)+' · '+esc(d.groupId==='0'?'No group':(Object.hasOwn(names,'group:'+d.groupId)?names['group:'+d.groupId]:'Group '+d.groupId))+'</p><table><thead><tr><th scope="col">Participant</th><th scope="col">Paid</th><th scope="col">Share</th></tr></thead><tbody>'+rows+'</tbody></table></section>';
+  };
+  if(plan.kind==='create')return entry(plan.draft,'Add expense');
+  if(plan.kind==='batch')return plan.drafts.map((d,i)=>entry(d,'Add expense '+(i+1))).join('');
+  return entry(plan.before,'Before — '+(plan.before.deleted?'deleted':'active'))+entry(plan.after,'After — '+(plan.after.deleted?'deleted':'active'));
+}
