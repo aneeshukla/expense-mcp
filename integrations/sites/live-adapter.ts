@@ -51,7 +51,8 @@ function similar(a:string,b:string){
   return aa.size+bb.size>0&&n/(aa.size+bb.size-n)>=0.7;
 }
 export class SiteExecutionAdapter {
-  constructor(private db:Database,private provider:ExpenseProvider,private host:Host){}
+  private db:Database;private provider:ExpenseProvider;private host:Host;
+  constructor(db:Database,provider:ExpenseProvider,host:Host){this.db=db;this.provider=provider;this.host=host;}
   async migrate(){const result=await this.db.batch(sql.map(s=>this.db.prepare(s)));if(result.some(r=>!r.success))throw Error('Migration failed');}
   private async identity(){
     const i=await this.host.requireOwner();
@@ -116,7 +117,7 @@ export class SiteExecutionAdapter {
         if(e.deleted||e.groupId!==d.groupId||e.currency!==d.currency)continue;
         if(!Number.isFinite(Date.parse(e.date)))throw Error('Unverified expense date');
         if(Math.abs(Date.parse(e.date)-when)>span)continue;
-        if((d.sourceRef.startsWith('order:')&&e.notes.split(/\s+/).includes('#'+d.sourceRef.slice(6)))||(cents(e.amount)===cents(d.amount)&&similar(e.description,d.description)))throw Error('Possible duplicate requires manual review');
+        if((d.sourceRef.startsWith('order:')&&[...e.notes.matchAll(/(?:^|\s)Order\s*#\s*([A-Za-z0-9._-]+)(?=\s|$)/gi)].some(m=>m[1]===d.sourceRef.slice(6)))||(cents(e.amount)===cents(d.amount)&&similar(e.description,d.description)))throw Error('Possible duplicate requires manual review');
       }
       if(expenses.length<100)return;
     }
