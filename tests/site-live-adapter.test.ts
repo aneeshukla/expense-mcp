@@ -1,0 +1,98 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {SiteExecutionAdapter} from '../integrations/sites/live-adapter.ts';
+import type {Database,Statement,Host} from '../integrations/sites/live-adapter.ts';
+import type {ExpenseProvider,Draft,Expense} from '../src/domain.ts';
+
+class FakeD1 implements Database{
+  db=new DatabaseSync(':memory:');
+  prepare(sql:string):Statement{
+    const db=this.db;
+    const make=(values:(string|number|null)[]):Statement=>({
+      bind:(...v)=>make(v),
+      first:async<T>()=>(db.prepare(sql).get(...values)??null) as T|null,
+      run:async()=>({success:true,meta:{changes:Number(db.prepare(sql).run(...values).changes)}})
+    });return make([]);
+  }
+  async batch(statements:Statement[]){
+    this.db.exec('BEGIN IMMEDIATE');
+    try{const results=[];for(const s of statements)results.push(await s.run());this.db.exec('COMMIT');return results;}
+    catch(e){this.db.exec('ROLLBACK');throw e;}
+  }
+}
+const draft:Draft={sourceRef:'order:fixture-a',description:'Demo lunch',amount:'10.01',currency:'INR',date:'2026-01-01T00:00:00Z',groupId:'1',shares:[{userId:'1',paid:'10.01',owed:'5.01'},{userId:'2',paid:'0.00',owed:'5.00'}]};
+const expense:Expense={id:'10',description:'Existing demo',amount:draft.amount,currency:draft.currency,date:draft.date,groupId:'1',shares:draft.shares,notes:'fixture notes',deleted:false,payment:false,hasReceipt:false,updatedAt:'2026-01-02T00:00:00Z'};
+async function fixture(){
+  const db=new FakeD1(),rows=new Map<string,Expense>([['10',structuredClone(expense)]]);
+  let count=0,approval=true,enabled=true,owner='owner-a',account='1',providerAccount='1',failAfterWrite=false,failBeforeWrite=false,emptyReadback=false,failAt=0;
+  const write=()=>{count++;if(failBeforeWrite||count===failAt)throw Error('simulated failure');};
+  const finish=()=>{if(failAfterWrite)throw Error('simulated lost response');};
+  const provider:ExpenseProvider={
+    id:'splitwise',accountId:async()=>providerAccount,capabilities:()=>[],
+    listGroups:async()=>[{id:'1',members:[{id:'1'},{id:'2'}]}],
+    listFriends:async()=>[{id:'2'}],
+    listExpenses:async()=>[...rows.values()].map(x=>structuredClone(x)),
+    getExpense:async(id)=>{if(emptyReadback&&count>0)throw Error('read failure');const e=rows.get(id);if(!e)throw Error('not found');return structuredClone(e);},
+    createExpense:async(d,marker)=>{write();const id=String(100+count);const {sourceRef:_,...rest}=d;rows.set(id,{...rest,id,notes:marker,deleted:false,payment:false,hasReceipt:false,updatedAt:'2026-01-03T00:00:00Z'});finish();return id;},
+    updateExpense:async(id,p)=>{write();rows.set(id,{...rows.get(id)!,...p,updatedAt:'2026-01-03T00:00:00Z'});finish();},
+    deleteExpense:async(id)=>{write();rows.set(id,{...rows.get(id)!,deleted:true,updatedAt:'2026-01-03T00:00:00Z'});finish();},
+    restoreExpense:async(id)=>{write();rows.set(id,{...rows.get(id)!,deleted:false,updatedAt:'2026-01-04T00:00:00Z'});finish();}
+  };
+  const host:Host={requireOwner:async()=>{if(!owner)throw Error('not owner');return {owner,account};},writesEnabled:async()=>enabled,verifyOwnerReview:async()=>approval};
+  const adapter=new SiteExecutionAdapter(db,provider,host);await adapter.migrate();
+  return {db,adapter,rows,get count(){return count;},set approval(v:boolean){approval=v;},set enabled(v:boolean){enabled=v;},set owner(v:string){owner=v;},set account(v:string){account=v;},set providerAccount(v:string){providerAccount=v;},set failAfterWrite(v:boolean){failAfterWrite=v;},set failBeforeWrite(v:boolean){failBeforeWrite=v;},set emptyReadback(v:boolean){emptyReadback=v;},set failAt(v:number){failAt=v;}};
+}
+test('owner review required; exact create verified, approval replay and source duplicates blocked',async()=>{
+  const f=await fixture();try{
+    const p=await f.adapter.previewCreate(draft);assert.equal(f.count,0);
+    f.approval=false;await assert.rejects(f.adapter.approveAndExecute(p.id));assert.equal(f.count,0);
+    f.approval=true;f.enabled=false;await assert.rejects(f.adapter.approveAndExecute(p.id));assert.equal(f.count,0);
+    f.enabled=true;const result=await f.adapter.approveAndExecute(p.id);assert.equal(result.state,'verified');assert.equal(f.count,1);
+    assert.equal((await f.adapter.approveAndExecute(p.id)).state,'verified');assert.equal(f.count,1);
+    await assert.rejects(f.adapter.previewCreate(draft));
+  }finally{f.db.db.close();}
+});
+test('update delete restore and exact retained metadata',async()=>{
+  const f=await fixture();try{
+    for(const [kind,patch] of [['update',{description:'Revised demo'}],['delete',undefined],['restore',undefined]] as const){
+      const p=await f.adapter.previewExisting('10',kind,patch);assert.equal((await f.adapter.approveAndExecute(p.id)).state,'verified');
+    }
+    assert.equal(f.count,3);assert.equal(f.rows.get('10')?.deleted,false);assert.equal(f.rows.get('10')?.notes,'fixture notes');assert.equal(f.rows.get('10')?.description,'Revised demo');
+  }finally{f.db.db.close();}
+});
+test('stale snapshot, payment classification, wrong owner and wrong provider account blocked',async()=>{
+  const f=await fixture();try{
+    const p=await f.adapter.previewExisting('10','delete');f.owner='other';await assert.rejects(f.adapter.approveAndExecute(p.id));f.owner='owner-a';
+    f.rows.get('10')!.notes='changed externally';assert.equal((await f.adapter.approveAndExecute(p.id)).state,'blocked');
+    f.rows.get('10')!.payment=true;await assert.rejects(f.adapter.previewExisting('10','delete'));
+    f.providerAccount='99';await assert.rejects(f.adapter.previewCreate(draft));assert.equal(f.count,0);
+  }finally{f.db.db.close();}
+});
+test('unknown outcome locks account, no retry after lost response',async()=>{
+  const f=await fixture();try{
+    const p=await f.adapter.previewCreate(draft);f.failAfterWrite=true;
+    assert.equal((await f.adapter.approveAndExecute(p.id)).state,'unknown');assert.equal(f.count,1);
+    assert.equal((await f.adapter.approveAndExecute(p.id)).state,'unknown');assert.equal(f.count,1);
+    const other=await f.adapter.previewExisting('10','delete');await assert.rejects(f.adapter.approveAndExecute(other.id));assert.equal(f.count,1);
+  }finally{f.db.db.close();}
+});
+test('batch stops after uncertain item and preserves verified first item',async()=>{
+  const f=await fixture();try{
+    const p=await f.adapter.previewBatch([draft,{...draft,sourceRef:'fixture-b',description:'Demo train'},{...draft,sourceRef:'fixture-c',description:'Demo museum'}]);
+    f.failAt=2;const r=await f.adapter.approveAndExecute(p.id);assert.equal(r.state,'unknown');assert.deepEqual(r.items.map(x=>x.state),['verified','unknown','pending']);assert.equal(f.count,2);
+  }finally{f.db.db.close();}
+});
+test('duplicate, wrong participants, and unsupported fields rejected without writes',async()=>{
+  const f=await fixture();try{
+    const p=await f.adapter.previewCreate({...draft,description:expense.description});assert.equal((await f.adapter.approveAndExecute(p.id)).state,'blocked');
+    const q=await f.adapter.previewCreate({...draft,sourceRef:'fixture-b',shares:[{userId:'3',paid:'10.01',owed:'10.01'}]});assert.equal((await f.adapter.approveAndExecute(q.id)).state,'blocked');
+    await assert.rejects(f.adapter.previewCreate({...draft,sourceRef:'fixture-c',payment:true} as Draft));assert.equal(f.count,0);
+  }finally{f.db.db.close();}
+});
+test('cancel releases only unsent sources; expired approval cannot execute',async()=>{
+  const f=await fixture();try{
+    const p=await f.adapter.previewCreate(draft);await f.adapter.cancel(p.id);const q=await f.adapter.previewCreate(draft);
+    f.db.db.prepare('UPDATE emcp_v12_operations SET expires=0 WHERE id=?').run(q.id);await assert.rejects(f.adapter.approveAndExecute(q.id));assert.equal(f.count,0);
+  }finally{f.db.db.close();}
+});
