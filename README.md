@@ -1,6 +1,12 @@
 # Expense MCP
 
-An unofficial, provider-independent MCP server for personal expense workflows, starting with Splitwise. Development preview; not a production release.
+An unofficial, provider-independent MCP server for personal expense workflows, starting with Splitwise. Personal-use development project with a v20 self-hosted ChatGPT Sites beta candidate; not a production or marketplace release.
+
+## Personal ChatGPT Sites beta (v20)
+
+For an independent private Site, start with [the v20 clean-install guide](integrations/sites/V20.md). Each person deploys their own Site and connects their own Splitwise account. Plus or Pro is required for personal Sites; Free/Go do not support Sites. No shared credentials or maintainer-operated service. The repository contains portable server code, tool schemas, quota transport and synthetic tests; a supported host binding and first-deployment acceptance tests are required. Do not enable live writes until these gates pass. The existing owner-only v19 deployment has been used for live bookkeeping, but the v20 fresh-install runtime is a separate beta requiring validation.
+
+The Sites flow supports in-chat staging, fresh explicit approval, native write confirmation, verified receipts, bounded reads, duplicate safeguards and cross-chat recovery. No payments, transfers or settlements. See [v18](integrations/sites/V18.md) and [v19](integrations/sites/V19.md) for recovery semantics.
 
 ## Goals
 - Exact monetary arithmetic and explicit multi-person shares.
@@ -8,10 +14,10 @@ An unofficial, provider-independent MCP server for personal expense workflows, s
 - Human-approved expense creation, read-back verification and conservative timeout recovery.
 - Provider adapters with capability discovery; no hardcoded groups or users.
 
-## Development
+## Local stdio development
 Requires Node.js 22.13+. Run `npm install`, `npm test` and `npm start`. Configure SPLITWISE_API_KEY privately in your environment. Never commit credentials. The initial transport is stdio. Approve a pending expense using an interactive local terminal: npm run approve -- OPERATION_ID. A chat tool cannot approve its own write in this initial version.
 
-The initial core tests and MCP startup smoke test passed on GitHub Actions. Live API access has not been tested. Arithmetic supports recognized zero- and two-decimal currencies using runtime ICU metadata; unsupported codes or higher precision are rejected, never rounded. The provider's full currency catalog is not yet verified. Keep the same stable source reference for retries.
+The initial core tests and MCP startup smoke test passed on GitHub Actions. The local stdio workflow is a separate development preview; the Sites pilot does not validate local production use. Arithmetic supports recognized zero- and two-decimal currencies using runtime ICU metadata; unsupported codes or higher precision are rejected, never rounded. The provider's full currency catalog is not yet verified. Keep the same stable source reference for retries.
 
 ## Search and duplicate review
 Use `search_expenses` for paginated filters and `check_duplicates` for possible matches against existing remote expenses. Before a local approved create, the CLI performs a fresh bounded scan and displays candidates; incomplete scans or changed candidates after confirmation block creation. Candidates are warnings rather than automatic deletions or silent suppression. Matching is scoped to the selected group, currency and a seven-day window on either side; it cannot guarantee remote uniqueness. An optional stable `sourceRef` of `order:ID` matches an existing `Order #ID` in expense notes. Distinct known order references are excluded from fuzzy matches. Offset pagination is best-effort if history changes concurrently.
@@ -28,7 +34,7 @@ Prepare each expense with `preview_expense`, then combine 1–20 distinct operat
 ## Local-only receipt attachment
 On a supported POSIX system, configure `EXPENSE_MCP_RECEIPT_DIR` as an absolute, private (0700) directory outside the checkout. Run `npm run attach-receipt -- EXPENSE_ID FILENAME` in a trusted interactive terminal. Only direct regular files with PDF/PNG/JPEG/GIF signatures and at most 10 MiB are accepted; symlinks, hardlinks and traversal are refused. Signature checks are not malware scanning. Review the target and SHA-256 identity; type ATTACH to transmit the file to Splitwise. Only first attachments on known receipt-free expenses are supported. The local path and original filename are not transmitted; a generic filename is used. Receipt contents may contain sensitive metadata and may be visible to expense participants. File bytes never pass through an MCP tool or enter the operation database. Verification checks provider acknowledgment, attachment presence and tracked expense fields, not a downloaded byte-for-byte copy. Unknown outcomes remain locked for manual investigation; receipt replacement, download and automatic retry are disabled.
 
-## Distribution preview (not published)
+## Local package distribution preview (not published)
 The development package remains marked private. Run `npm run check-package` to verify a dry-run npm package against an explicit source/documentation allowlist. A Dockerfile is provided for local preview builds; its context is restricted to listed source files and package metadata. Build with `docker build -t expense-mcp:dev .`. Without credentials, a local stdio client can discover the tools and calculate synthetic splits via `docker run --rm -i --network none expense-mcp:dev`. The image runs as a non-root user. Do not use real accounts in this preview; persistent private storage, secrets and interactive approval wiring for a real container deployment still need validation. No port, registry publishing or remote server is enabled.
 
 Custom `EXPENSE_MCP_DB` paths must be absolute, outside the project, inside an owner-only directory, with private regular database and sidecar files. Existing unsafe paths are refused.
