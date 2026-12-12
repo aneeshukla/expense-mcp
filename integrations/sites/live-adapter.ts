@@ -4,7 +4,7 @@
 import {prepareCreate,prepareBatch,prepareExisting,matchesBefore,matchesAfter,verifyCreated} from './expense-plans.ts';
 import type {Plan,Patch} from './expense-plans.ts';
 import type {Draft,Expense,ExpenseProvider} from '../../src/domain.ts';
-import {cents} from '../../src/domain.ts';
+import {cents,validate} from '../../src/domain.ts';
 export interface Statement {
   bind(...values:(string|number|null)[]):Statement;
   first<T>():Promise<T|null>;
@@ -18,7 +18,15 @@ type Identity={owner:string;account:string};
 type Envelope={plan:Plan;preserved:string|null};
 type Row={id:string;owner:string;account:string;payload:string;digest:string;state:string;expires:number;progress:string};
 type FailureCode='preflight_failed'|'possible_duplicate'|'duplicate_source'|'confirmed_not_applied'|'write_outcome_unknown';
-type Item={index:number;state:'pending'|'sending'|'verified'|'unknown';remoteId?:string;failureCode?:FailureCode;duplicateCandidateId?:string};
+export type VerifiedReceipt={expenseId:string;description:string;amount:string;currency:string;date:string;groupId:string;deleted:boolean;shares:{userId:string;paid:string;owed:string}[]};
+type Item={index:number;state:'pending'|'sending'|'verified'|'unknown';remoteId?:string;failureCode?:FailureCode;duplicateCandidateId?:string;receipt?:VerifiedReceipt};
+// Called only after the operation-specific verification succeeds. Persist the
+// actual receipt in the same journal transition as verified, not a separate write.
+function verifiedReceipt(e:Expense):VerifiedReceipt{
+  if(e.payment!==false||typeof e.deleted!=='boolean'||!validRemoteId(e.id))throw Error('Unverified receipt');
+  const d=validate({sourceRef:'receipt',description:e.description,amount:e.amount,currency:e.currency,date:new Date(e.date).toISOString(),groupId:e.groupId,shares:e.shares});
+  return {expenseId:e.id,description:d.description,amount:d.amount,currency:d.currency,date:d.date,groupId:d.groupId,deleted:e.deleted,shares:d.shares};
+}
 // Only a trusted provider adapter may raise this, solely with positive proof that
 // this particular mutation was not dispatched or definitively had no effect.
 // Never map timeouts, generic HTTP errors, lost responses or failed GETs to it.
@@ -259,7 +267,9 @@ export class SiteExecutionAdapter {
           const remote=await this.dispatch(item,()=>this.provider.createExpense(d,marker));
           if(!validRemoteId(remote))throw Error('Unexpected provider ID');
           item.remoteId=remote;await this.persist(r,'sending',items);
-          if(!verifyCreated(d,await this.provider.getExpense(remote),remote,marker))throw Error('Creation read-back mismatch');
+          const actual=await this.provider.getExpense(remote);
+          if(!verifyCreated(d,actual,remote,marker))throw Error('Creation read-back mismatch');
+          item.receipt=verifiedReceipt(actual);
         }else if('before' in plan){
           const target=plan.before.id;item.remoteId=target;
           if(plan.kind==='update')await this.dispatch(item,()=>this.provider.updateExpense!(target,plan.patch));
@@ -267,6 +277,7 @@ export class SiteExecutionAdapter {
           else await this.dispatch(item,()=>this.provider.restoreExpense!(target));
           const actual=await this.provider.getExpense(target);
           if(!matchesAfter(plan,actual)||await retained(actual)!==preserved)throw Error('Mutation read-back mismatch');
+          item.receipt=verifiedReceipt(actual);
         }
         item.state='verified';await this.persist(r,'sending',items);active=undefined;
       }
@@ -298,7 +309,7 @@ export class SiteExecutionAdapter {
     const actual=await this.provider.getExpense(target);
     const verified=drafts.length?verifyCreated(drafts[item.index],actual,target,'[expense-mcp:'+id+':'+item.index+']'):matchesAfter(plan,actual)&&await retained(actual)===preserved;
     if(!verified)throw Error('Desired state not independently verified; do not retry');
-    item.remoteId=target;item.state='verified';delete item.failureCode;
+    item.receipt=verifiedReceipt(actual);item.remoteId=target;item.state='verified';delete item.failureCode;
     const next=items.every(x=>x.state==='verified')?'verified':'partial';
     const result=await this.db.prepare("UPDATE emcp_v12_operations SET state=?,progress=? WHERE id=? AND owner=? AND account=? AND state='unknown' AND progress=?").bind(next,JSON.stringify(items),id,i.owner,i.account,r.progress).run();
     if(!result.success||result.meta.changes!==1)throw Error('Concurrent reconciliation');
