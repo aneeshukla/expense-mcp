@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {SiteExecutionAdapter} from '../integrations/sites/live-adapter.ts';
+import {SiteExecutionAdapter,ConfirmedWriteNotApplied,SourceConflict} from '../integrations/sites/live-adapter.ts';
 import {InChatConfirmation} from '../integrations/sites/in-chat-confirmation.ts';
 import {ChatBookkeeping,renderReviewSummary} from '../integrations/sites/chat-bookkeeping.ts';
 import type {Database,Statement,Host} from '../integrations/sites/live-adapter.ts';
@@ -253,5 +253,82 @@ test('delegated write still locks account when mandatory read-back fails',async(
     assert.equal(result.state,'unknown');assert.equal(result.verified,false);
     assert.equal(result.items[0].receipt,undefined);assert.equal(f.count,1);
     await assert.rejects(chat.executeDelegated(p.id,p.plan,delegated));assert.equal(f.count,1);
+  }finally{f.db.db.close();}
+});
+
+test('v18 distinct journal-backed same-price purchases are allowed; exact source and alias remain blocked',async()=>{
+  const f=await fixture();try{
+    const first={...draft,sourceRef:'gmail:fixture-one'};
+    const second={...draft,sourceRef:'gmail:fixture-two',date:'2026-01-01T14:00:00Z'};
+    const p=await f.adapter.previewCreate(first);
+    assert.equal((await f.adapter.approveAndExecute(p.id)).state,'verified');
+    await assert.rejects(f.adapter.previewCreate(first),e=>e instanceof SourceConflict&&e.code==='source_already_recorded');
+    const alias=await f.adapter.previewCreate({...first,sourceRef:'gmail:fixture-alias'});
+    const ar=await f.adapter.approveAndExecute(alias.id);
+    assert.equal(ar.state,'blocked');assert.equal(ar.items[0].failureCode,'possible_duplicate');assert.equal(ar.items[0].duplicateCandidateId,'101');
+    const q=await f.adapter.previewCreate(second);
+    assert.equal((await f.adapter.approveAndExecute(q.id)).state,'verified');
+    assert.equal(f.count,2);
+    await assert.rejects(f.adapter.previewCreate(second));
+  }finally{f.db.db.close();}
+});
+test('v18 unlinked same-price manual expense stays a possible duplicate even with different timestamp',async()=>{
+  const f=await fixture();try{
+    const p=await f.adapter.previewCreate({...draft,sourceRef:'gmail:fixture-one',description:expense.description,date:'2026-01-01T14:00:00Z'});
+    const r=await f.adapter.approveAndExecute(p.id);
+    assert.equal(r.state,'blocked');assert.equal(r.items[0].failureCode,'possible_duplicate');assert.equal(f.count,0);
+  }finally{f.db.db.close();}
+});
+test('v18 legacy blocked unsent reservation can be restaged; fresh authorization required',async()=>{
+  const f=await fixture();try{
+    const original=f.provider.listGroups.bind(f.provider);
+    f.provider.listGroups=async()=>{throw Error('preflight unavailable');};
+    const p=await f.adapter.previewCreate(draft);
+    assert.equal((await f.adapter.approveAndExecute(p.id)).state,'blocked');
+    // Simulate older journal without failure diagnostics.
+    f.db.db.prepare('UPDATE emcp_v12_operations SET progress=? WHERE id=?').run(JSON.stringify([{index:0,state:'pending'}]),p.id);
+    f.provider.listGroups=original;
+    const q=await f.adapter.previewCreate(draft);
+    assert.notEqual(q.id,p.id);
+    assert.equal((await f.adapter.approveAndExecute(p.id)).state,'blocked');
+    f.approval=false;await assert.rejects(f.adapter.approveAndExecute(q.id));assert.equal(f.count,0);
+    f.approval=true;assert.equal((await f.adapter.approveAndExecute(q.id)).state,'verified');assert.equal(f.count,1);
+  }finally{f.db.db.close();}
+});
+test('v18 trusted confirmed non-dispatch is retryable but generic failure is unknown',async()=>{
+  const f=await fixture();try{
+    const original=f.provider.createExpense.bind(f.provider);
+    f.provider.createExpense=async()=>{throw new ConfirmedWriteNotApplied();};
+    const p=await f.adapter.previewCreate(draft);
+    const chat=new ChatBookkeeping(f.db,f.provider,f.host);
+    const r=await chat.executeReviewed(p.id,p.digest);
+    assert.equal(r.state,'blocked');assert.equal(r.items[0].failureCode,'confirmed_not_applied');assert.equal(r.items[0].retryable,true);assert.equal(f.count,0);
+    const q=await f.adapter.previewCreate(draft);f.provider.createExpense=original;f.failBeforeWrite=true;
+    const unknown=await f.adapter.approveAndExecute(q.id);
+    assert.equal(unknown.state,'unknown');assert.equal(unknown.items[0].failureCode,'write_outcome_unknown');
+    await assert.rejects(f.adapter.previewCreate(draft),e=>e instanceof SourceConflict&&e.code==='source_outcome_unknown');
+  }finally{f.db.db.close();}
+});
+test('v18 even typed failure from a read-back cannot downgrade uncertainty',async()=>{
+  const f=await fixture();try{
+    const p=await f.adapter.previewCreate(draft);
+    f.provider.getExpense=async()=>{throw new ConfirmedWriteNotApplied();};
+    const r=await f.adapter.approveAndExecute(p.id);
+    assert.equal(r.state,'unknown');assert.equal(f.count,1);
+    await assert.rejects(f.adapter.previewCreate(draft));
+  }finally{f.db.db.close();}
+});
+test('v18 partially completed batch releases only proven unsent source',async()=>{
+  const f=await fixture();try{
+    const next={...draft,description:'Demo train',sourceRef:'order:fixture-b'};
+    const original=f.provider.createExpense.bind(f.provider);
+    f.provider.createExpense=async(d,m)=>{if(d.sourceRef===next.sourceRef)throw new ConfirmedWriteNotApplied();return original(d,m);};
+    const p=await f.adapter.previewBatch([draft,next]);
+    const r=await f.adapter.approveAndExecute(p.id);
+    assert.equal(r.state,'partial');assert.equal(f.count,1);
+    await assert.rejects(f.adapter.previewCreate(draft));
+    const q=await f.adapter.previewCreate(next);
+    f.provider.createExpense=original;
+    assert.equal((await f.adapter.approveAndExecute(q.id)).state,'verified');assert.equal(f.count,2);
   }finally{f.db.db.close();}
 });
