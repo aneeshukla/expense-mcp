@@ -65,6 +65,23 @@ function result(s:Status,actual:Map<string,Expense>):ChatResult{
 export class ChatBookkeeping {
   private db:Database;private provider:ExpenseProvider;private host:Host;
   constructor(db:Database,provider:ExpenseProvider,host:Host){this.db=db;this.provider=provider;this.host=host;}
+  // Pure owner-scoped journal retrieval for resuming in another chat. No
+  // provider requests, approval consumption, staging, cancellation or mutation.
+  async getBookkeepingPlan(operationId:string,delegated:DelegatedWriteHost){
+    const identity=await this.host.requireOwner(),other=await delegated.requireOwner();
+    if(!identity.owner||!identity.account||identity.owner!==other.owner||identity.account!==other.account)throw Error('Owner mismatch');
+    const a=new SiteExecutionAdapter(this.db,this.provider,this.host);
+    const snapshot=await a.getBookkeepingPlan(operationId);
+    // Do not disclose the plan if the authenticated connection changed.
+    const current=await this.host.requireOwner(),currentDelegated=await delegated.requireOwner();
+    if(current.owner!==identity.owner||current.account!==identity.account||currentDelegated.owner!==identity.owner||currentDelegated.account!==identity.account)throw Error('Owner mismatch');
+    const enabled=await delegated.writesEnabled()&&await delegated.ownerDelegationEnabled(identity);
+    const expired=snapshot.expired||Date.now()>=Date.parse(snapshot.expiresAt);
+    const reason=snapshot.state==='previewed'&&expired?'preview_expired'
+      :snapshot.eligibleForReview&&!enabled?'delegation_unavailable':snapshot.reason;
+    return {...snapshot,expired,reason,eligibleForReview:reason==='fresh_approval_required',
+      approvalRequired:true,executionEligibility:'advisory_only' as const};
+  }
   // Existing staged update/delete/restore/create/batch: invoke only through a
   // trusted owner action. v12 still validates the exact persisted review and CAS.
   async executeReviewed(operationId:string,digest:string):Promise<ChatResult>{
