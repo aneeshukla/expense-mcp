@@ -1,6 +1,6 @@
 # Security
 
-Development preview only. Do not deploy publicly or use real credentials until reviewed. Report vulnerabilities privately using GitHub security reporting if enabled; do not include credentials or financial records in public issues.
+Personal-use development preview and v20 private Sites beta candidate. Do not deploy publicly or use real credentials until the installation passes the acceptance gates in [V20.md](integrations/sites/V20.md). Report vulnerabilities privately using GitHub security reporting if enabled; do not include credentials or financial records in public issues.
 
 Keep the Splitwise key in a private environment or secret manager. Treat it as full account access. Never commit keys, databases or logs. The initial server is stdio only; writes require a separate interactive terminal approval, bound to the stored immutable draft. No blind retries following a timeout. Do not assume exactly-once guarantees from the remote API. Back up the private database; losing it loses local idempotency history. Do not bypass an unknown operation with a new source reference. External/manual expenses and separate databases are not covered by the local uniqueness guarantee. Local system access is trusted; this is not yet a multi-tenant service.
 
@@ -12,3 +12,7 @@ Batch plans bind existing operation IDs and immutable hashes; the local CLI show
 
 ## Release hardening
 Database paths must be absolute and outside the project, with owner-only parent directory and regular private database and journal files. Existing unsafe paths fail closed. Single expense approval now rechecks duplicate candidates after confirmation. Currency validation rejects unsupported precision; no automatic rounding. See AUDIT.md for residual risks and release blockers.
+
+## Private Sites deployment
+
+The portable v20 registry is not itself a hosted service. Bind the supported platform authentication, private durable database and secret storage to SiteBindings. Reject unknown owners/connections, keep provider access and delegation off by default, verify native ask-before-write behavior and require explicit owner opt-in. The server cannot independently attest to a free-text chat confirmation. Never expose an unauthenticated dispatcher, external payments or direct provider write route. Retain account locks, source reservations, quota and backoff, and independently verified receipts. No multi-user deployments. Test all host-specific gates with synthetic data before allowing access. See the full deployment contract and residual limitations in V20.md.
