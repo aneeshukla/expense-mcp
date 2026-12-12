@@ -120,6 +120,32 @@ export class SiteExecutionAdapter {
     return this.reserve(i,prepareExisting(current,kind,patch),await retained(current));
   }
   async status(id:string){const r=await this.row(id,await this.identity());return {id:r.id,state:r.state,items:JSON.parse(r.progress) as Item[]};}
+  // Owner-scoped read only. The plan is parsed from the same integrity-checked
+  // journal row used by execution, never reconstructed from chat or a receipt.
+  // Eligibility is advisory: execution must still recheck every authorization,
+  // reservation, expiry, account lock and provider preflight, with fresh approval.
+  async getBookkeepingPlan(id:string){
+    const i=await this.identity(),r=await this.row(id,i);
+    const {plan}=JSON.parse(r.payload) as Envelope;
+    const items=JSON.parse(r.progress) as Item[];
+    const expired=Date.now()>=r.expires;
+    const lock=await this.db.prepare("SELECT id FROM emcp_v12_operations WHERE account=? AND state IN ('sending','unknown')").bind(i.account).first<{id:string}>();
+    let reservationsIntact=true;
+    if(r.state==='previewed'){
+      for(const d of itemsFor(plan)){
+        const reservation=await this.db.prepare('SELECT operation_id FROM emcp_v12_sources WHERE account=? AND source=?').bind(i.account,await hash(d.sourceRef)).first<{operation_id:string}>();
+        if(reservation?.operation_id!==r.id)reservationsIntact=false;
+      }
+    }
+    const reason=r.state!=='previewed'?'not_previewed'
+      :expired?'preview_expired'
+      :!items.length||items.some(x=>x.state!=='pending'||x.remoteId!==undefined)||!reservationsIntact?'journal_inconsistent'
+      :lock?'account_locked'
+      :!await this.host.writesEnabled()?'writes_disabled'
+      :'fresh_approval_required';
+    return {operationId:r.id,state:r.state,plan,expiresAt:new Date(r.expires).toISOString(),
+      expired,eligibleForReview:reason==='fresh_approval_required',reason,items};
+  }
   async review(id:string):Promise<Review>{const r=await this.row(id,await this.identity());if(r.state!=='previewed'||Date.now()>=r.expires)throw Error('Review unavailable');return {id:r.id,digest:r.digest,expires:r.expires,plan:(JSON.parse(r.payload) as Envelope).plan};}
   // Cancels only unsent previews; release source reservations atomically and never
   // release reservations after a send, including an ambiguous network outcome.
