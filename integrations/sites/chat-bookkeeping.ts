@@ -25,7 +25,7 @@ export interface DelegatedWriteHost extends Host {
   ownerDelegationEnabled(identity:Identity):Promise<boolean>;
 }
 export type Receipt={expenseId:string;description:string;amount:string;currency:string;date:string;groupId:string;deleted:boolean;shares:{userId:string;paid:string;owed:string}[]};
-export type ChatResult={operationId:string;state:string;verified:boolean;items:{index:number;state:string;receipt?:Receipt;remoteId?:string}[];message:string};
+export type ChatResult={operationId:string;state:string;verified:boolean;items:{index:number;state:string;receipt?:Receipt;remoteId?:string;failureCode?:string;duplicateCandidateId?:string;retryable?:boolean}[];message:string};
 
 function receipt(e:Expense):Receipt{
   if(e.payment!==false||typeof e.deleted!=='boolean'||!e.id)throw Error('Unverified expense');
@@ -42,7 +42,9 @@ function trackedProvider(provider:ExpenseProvider){
 }
 function result(s:Status,actual:Map<string,Expense>):ChatResult{
   const items=s.items.map(i=>{
-    const item:{index:number;state:string;receipt?:Receipt;remoteId?:string}={index:i.index,state:i.state,remoteId:i.remoteId};
+    const item:ChatResult['items'][number]={index:i.index,state:i.state,remoteId:i.remoteId,
+      failureCode:i.failureCode,duplicateCandidateId:i.duplicateCandidateId,
+      retryable:['blocked','partial'].includes(s.state)&&i.state==='pending'&&!i.remoteId&&i.failureCode!=='possible_duplicate'&&i.failureCode!=='duplicate_source'};
     // Never display a requested draft or pre-write snapshot as the actual result.
     if(i.state==='verified'&&i.remoteId&&actual.has(i.remoteId)){
       try{item.receipt=receipt(actual.get(i.remoteId)!);}catch{/* Missing receipt is not fabricated. */}
@@ -54,6 +56,9 @@ function result(s:Status,actual:Map<string,Expense>):ChatResult{
     :s.state==='unknown'||s.state==='sending'?'Outcome uncertain. Do not retry; use read-only reconciliation.'
     :s.state==='verified'?'Previously verified operation; fresh receipt unavailable in this invocation.'
     :s.state==='partial'?'Batch partially completed. No unverified item is reported as successful.'
+    :s.items.some(i=>i.failureCode==='duplicate_source')?'Source already recorded. Do not resubmit.'
+    :s.items.some(i=>i.failureCode==='possible_duplicate')?'Possible duplicate. Inspect the candidate and original evidence before any new attempt.'
+    :s.state==='blocked'?'No write applied. Resolve the stated preflight failure and stage a fresh plan for approval.'
     :'No successful change verified in this invocation.';
   return {operationId:s.id,state:s.state,verified,items,message};
 }
