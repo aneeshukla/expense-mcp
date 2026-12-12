@@ -76,7 +76,7 @@ function similar(a:string,b:string){
 export class SiteExecutionAdapter {
   private db:Database;private provider:ExpenseProvider;private host:Host;
   constructor(db:Database,provider:ExpenseProvider,host:Host){this.db=db;this.provider=provider;this.host=host;}
-  async migrate(){const result=await this.db.batch(sql.map(s=>this.db.prepare(s)));if(result.some(r=>!r.success))throw Error('Migration failed');}
+  async migrate(){for(const statement of sql){const result=await this.db.prepare(statement).run();if(!result.success)throw Error('Migration failed');}}
   private async identity(){
     const i=await this.host.requireOwner();
     if(!i.owner||!i.account||this.provider.id!=='splitwise')throw Error('Owner or provider unavailable');
