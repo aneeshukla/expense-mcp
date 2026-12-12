@@ -26,10 +26,12 @@ export class ConfirmedWriteNotApplied extends Error {
   constructor(){super('confirmed_not_applied');this.name='ConfirmedWriteNotApplied';}
 }
 class PreflightFailure extends Error {
-  constructor(readonly code:FailureCode,readonly candidateId?:string){super(code);}
+  readonly code:FailureCode;readonly candidateId?:string;
+  constructor(code:FailureCode,candidateId?:string){super(code);this.code=code;this.candidateId=candidateId;}
 }
 export class SourceConflict extends Error {
-  constructor(readonly code:'source_already_recorded'|'source_outcome_unknown'|'source_reserved',readonly operationId:string){super(code);this.name='SourceConflict';}
+  readonly code:'source_already_recorded'|'source_outcome_unknown'|'source_reserved';readonly operationId:string;
+  constructor(code:SourceConflict['code'],operationId:string){super(code);this.name='SourceConflict';this.code=code;this.operationId=operationId;}
 }
 type Review={id:string;digest:string;expires:number;plan:Plan};
 export interface Host {
