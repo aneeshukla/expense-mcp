@@ -17,7 +17,20 @@ export interface Database {
 type Identity={owner:string;account:string};
 type Envelope={plan:Plan;preserved:string|null};
 type Row={id:string;owner:string;account:string;payload:string;digest:string;state:string;expires:number;progress:string};
-type Item={index:number;state:'pending'|'sending'|'verified'|'unknown';remoteId?:string};
+type FailureCode='preflight_failed'|'possible_duplicate'|'duplicate_source'|'confirmed_not_applied'|'write_outcome_unknown';
+type Item={index:number;state:'pending'|'sending'|'verified'|'unknown';remoteId?:string;failureCode?:FailureCode;duplicateCandidateId?:string};
+// Only a trusted provider adapter may raise this, solely with positive proof that
+// this particular mutation was not dispatched or definitively had no effect.
+// Never map timeouts, generic HTTP errors, lost responses or failed GETs to it.
+export class ConfirmedWriteNotApplied extends Error {
+  constructor(){super('confirmed_not_applied');this.name='ConfirmedWriteNotApplied';}
+}
+class PreflightFailure extends Error {
+  constructor(readonly code:FailureCode,readonly candidateId?:string){super(code);}
+}
+export class SourceConflict extends Error {
+  constructor(readonly code:'source_already_recorded'|'source_outcome_unknown'|'source_reserved',readonly operationId:string){super(code);this.name='SourceConflict';}
+}
 type Review={id:string;digest:string;expires:number;plan:Plan};
 export interface Host {
   // Trusted, server-resolved owner identity and configured provider account.
@@ -69,7 +82,25 @@ export class SiteExecutionAdapter {
     const items:Item[]=Array.from({length:Math.max(1,itemsFor(plan).length)},(_,index)=>({index,state:'pending'}));
     const statements=[this.db.prepare("INSERT INTO emcp_v12_operations VALUES(?,?,?,?,?,'previewed',?,?)").bind(id,i.owner,i.account,payload,digest,expires,JSON.stringify(items))];
     // D1 batch is atomic: one duplicated source rolls the entire reservation back.
-    for(const d of itemsFor(plan))statements.push(this.db.prepare('INSERT INTO emcp_v12_sources VALUES(?,?,?)').bind(i.account,await hash(d.sourceRef),id));
+    for(const d of itemsFor(plan)){
+      const source=await hash(d.sourceRef);
+      const reservation=await this.db.prepare('SELECT operation_id FROM emcp_v12_sources WHERE account=? AND source=?').bind(i.account,source).first<{operation_id:string}>();
+      if(reservation){
+        const previous=await this.row(reservation.operation_id,i);
+        const priorDrafts=itemsFor((JSON.parse(previous.payload) as Envelope).plan);
+        const index=priorDrafts.findIndex(x=>x.sourceRef===d.sourceRef);
+        const item=(JSON.parse(previous.progress) as Item[]).find(x=>x.index===index);
+        if(index<0||!item)throw Error('Invalid source reservation');
+        if(item.state==='verified')throw new SourceConflict('source_already_recorded',previous.id);
+        if(previous.state==='unknown'||previous.state==='sending'||item.state==='unknown'||item.state==='sending')throw new SourceConflict('source_outcome_unknown',previous.id);
+        // Legacy blocked/partial pending items have never passed the persisted
+        // send boundary. Transfer only this reservation, atomically with the
+        // new plan; keep the old operation immutable and all verified sources.
+        if(!['blocked','partial'].includes(previous.state)||item.state!=='pending'||item.remoteId)throw new SourceConflict('source_reserved',previous.id);
+        statements.push(this.db.prepare("DELETE FROM emcp_v12_sources WHERE account=? AND source=? AND operation_id=? AND EXISTS (SELECT 1 FROM emcp_v12_operations WHERE id=? AND owner=? AND account=? AND state=? AND progress=?)").bind(i.account,source,previous.id,previous.id,i.owner,i.account,previous.state,previous.progress));
+      }
+      statements.push(this.db.prepare('INSERT INTO emcp_v12_sources VALUES(?,?,?)').bind(i.account,source,id));
+    }
     const result=await this.db.batch(statements);
     if(result.some(r=>!r.success))throw Error('Reservation failed');
     return {id,digest,expires,plan};
@@ -102,7 +133,32 @@ export class SiteExecutionAdapter {
     const res=await this.db.prepare("UPDATE emcp_v12_operations SET state=?,progress=? WHERE id=? AND owner=? AND account=? AND state='sending'").bind(state,JSON.stringify(items),r.id,r.owner,r.account).run();
     if(!res.success||res.meta.changes!==1)throw Error('Journal transition failed');
   }
-  private async eligible(d:Draft,account:string){
+  // A similar amount/merchant is not proof of duplication. Only relax that
+  // heuristic when the candidate is tied to a verified, owner-scoped journal
+  // entry with its original marker and an independently read-back exact draft.
+  // Distinct canonical references AND distinct purchase times are required.
+  // The host/user must supply genuine original source evidence; this adapter
+  // cannot independently authenticate emails. Unlinked/manual rows stay blocked.
+  private async distinctRecordedPurchase(d:Draft,e:Expense,i:Identity):Promise<boolean>{
+    const marker=e.notes.split(/\r?\n/).map(line=>/^\[expense-mcp:([0-9a-f-]{36}):(\d+)\]$/.exec(line)).filter(m=>m!==null);
+    if(marker.length!==1)return false;
+    const m=marker[0]!;
+    const row=await this.db.prepare('SELECT * FROM emcp_v12_operations WHERE id=? AND owner=? AND account=?').bind(m[1],i.owner,i.account).first<Row>();
+    if(!row||await hash(row.payload)!==row.digest)return false;
+    const index=Number(m[2]),prior=itemsFor((JSON.parse(row.payload) as Envelope).plan)[index];
+    const item=(JSON.parse(row.progress) as Item[]).find(x=>x.index===index);
+    if(!prior||item?.state!=='verified'||item.remoteId!==e.id)return false;
+    if(prior.sourceRef===d.sourceRef)throw new PreflightFailure('duplicate_source',e.id);
+    const namespace=(ref:string)=>/^(gmail|outlook|order):[^\s:]+$/.exec(ref)?.[1];
+    const ns=namespace(d.sourceRef);
+    // Do not treat alternate references for the same purchase as distinct.
+    // Five minutes is a conservative minimum for timestamp separation, not
+    // an assertion that purchases closer together are duplicates.
+    if(!ns||ns!==namespace(prior.sourceRef)||Math.abs(Date.parse(prior.date)-Date.parse(d.date))<300000)return false;
+    return verifyCreated(prior,e,e.id,m[0])&&verifyCreated(prior,await this.provider.getExpense(e.id),e.id,m[0]);
+  }
+  private async eligible(d:Draft,i:Identity){
+    const account=i.account;
     // Require actual owner participation; do not record obligations solely for others.
     if(!d.shares.some(s=>s.userId===account))throw Error('Owner is not a participant');
     const rows=(d.groupId==='0'?await this.provider.listFriends():await this.provider.listGroups()) as {id:string;members?:{id:string}[]}[];
@@ -117,11 +173,23 @@ export class SiteExecutionAdapter {
         if(e.deleted||e.groupId!==d.groupId||e.currency!==d.currency)continue;
         if(!Number.isFinite(Date.parse(e.date)))throw Error('Unverified expense date');
         if(Math.abs(Date.parse(e.date)-when)>span)continue;
-        if((d.sourceRef.startsWith('order:')&&[...e.notes.matchAll(/(?:^|\s)Order\s*#\s*([A-Za-z0-9._-]+)(?=\s|$)/gi)].some(m=>m[1]===d.sourceRef.slice(6)))||(cents(e.amount)===cents(d.amount)&&similar(e.description,d.description)))throw Error('Possible duplicate requires manual review');
+        if(d.sourceRef.startsWith('order:')&&[...e.notes.matchAll(/(?:^|\s)Order\s*#\s*([A-Za-z0-9._-]+)(?=\s|$)/gi)].some(m=>m[1]===d.sourceRef.slice(6)))throw new PreflightFailure('duplicate_source',e.id);
+        if(cents(e.amount)===cents(d.amount)&&similar(e.description,d.description)&&!await this.distinctRecordedPurchase(d,e,i))throw new PreflightFailure('possible_duplicate',e.id);
       }
       if(expenses.length<100)return;
     }
     throw Error('Incomplete duplicate scan');
+  }
+  private async dispatch<T>(item:Item,send:()=>Promise<T>):Promise<T>{
+    try{return await send();}
+    catch(e){
+      // This catch wraps only the mutation call, never journal writes or GETs.
+      if(e instanceof ConfirmedWriteNotApplied){
+        item.state='pending';delete item.remoteId;
+        throw new PreflightFailure('confirmed_not_applied');
+      }
+      throw e;
+    }
   }
   // Server-side owner review handler only. Existing v15 authorization unchanged.
   async approveAndExecute(id:string){
@@ -149,7 +217,7 @@ export class SiteExecutionAdapter {
       if(await this.provider.accountId()!==i.account)throw Error('Provider account mismatch');
       for(const item of items){
         active=item;
-        if(drafts.length)await this.eligible(drafts[item.index],i.account);
+        if(drafts.length)await this.eligible(drafts[item.index],i);
         else{
           if(!('before' in plan))throw Error('Invalid plan');
           const current=await this.provider.getExpense(plan.before.id);
@@ -160,26 +228,30 @@ export class SiteExecutionAdapter {
         item.state='sending';await this.persist(r,'sending',items);
         if(drafts.length){
           const d=drafts[item.index],marker='[expense-mcp:'+id+':'+item.index+']';
-          const remote=await this.provider.createExpense(d,marker);
+          const remote=await this.dispatch(item,()=>this.provider.createExpense(d,marker));
           if(!validRemoteId(remote))throw Error('Unexpected provider ID');
           item.remoteId=remote;await this.persist(r,'sending',items);
           if(!verifyCreated(d,await this.provider.getExpense(remote),remote,marker))throw Error('Creation read-back mismatch');
         }else if('before' in plan){
           const target=plan.before.id;item.remoteId=target;
-          if(plan.kind==='update')await this.provider.updateExpense!(target,plan.patch);
-          else if(plan.kind==='delete')await this.provider.deleteExpense!(target);
-          else await this.provider.restoreExpense!(target);
+          if(plan.kind==='update')await this.dispatch(item,()=>this.provider.updateExpense!(target,plan.patch));
+          else if(plan.kind==='delete')await this.dispatch(item,()=>this.provider.deleteExpense!(target));
+          else await this.dispatch(item,()=>this.provider.restoreExpense!(target));
           const actual=await this.provider.getExpense(target);
           if(!matchesAfter(plan,actual)||await retained(actual)!==preserved)throw Error('Mutation read-back mismatch');
         }
         item.state='verified';await this.persist(r,'sending',items);active=undefined;
       }
       await this.persist(r,'verified',items);
-    }catch{
-      // Once sending starts, never retry, even on quota/transport failure.
-      // If journal persistence fails, leave sending state locked for manual review.
-      if(active?.state==='sending'){active.state='unknown';await this.persist(r,'unknown',items);}
-      else await this.persist(r,items.some(x=>x.state==='verified')?'partial':'blocked',items);
+    }catch(e){
+      // A generic exception after the send boundary is always uncertain.
+      // Failed journal persistence leaves the account locked for investigation.
+      if(active?.state==='sending'){
+        active.state='unknown';active.failureCode='write_outcome_unknown';await this.persist(r,'unknown',items);
+      }else{
+        if(active){active.failureCode=e instanceof PreflightFailure?e.code:'preflight_failed';if(e instanceof PreflightFailure&&e.candidateId)active.duplicateCandidateId=e.candidateId;}
+        await this.persist(r,items.some(x=>x.state==='verified')?'partial':'blocked',items);
+      }
     }
     return this.status(id);
   }
@@ -198,7 +270,7 @@ export class SiteExecutionAdapter {
     const actual=await this.provider.getExpense(target);
     const verified=drafts.length?verifyCreated(drafts[item.index],actual,target,'[expense-mcp:'+id+':'+item.index+']'):matchesAfter(plan,actual)&&await retained(actual)===preserved;
     if(!verified)throw Error('Desired state not independently verified; do not retry');
-    item.remoteId=target;item.state='verified';
+    item.remoteId=target;item.state='verified';delete item.failureCode;
     const next=items.every(x=>x.state==='verified')?'verified':'partial';
     const result=await this.db.prepare("UPDATE emcp_v12_operations SET state=?,progress=? WHERE id=? AND owner=? AND account=? AND state='unknown' AND progress=?").bind(next,JSON.stringify(items),id,i.owner,i.account,r.progress).run();
     if(!result.success||result.meta.changes!==1)throw Error('Concurrent reconciliation');
