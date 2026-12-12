@@ -1,0 +1,143 @@
+// v20 portable server-side registry. Bind this to the supported Sites runtime;
+// do not expose an unauthenticated HTTP dispatcher or client-side API key.
+import {z} from 'zod';
+import {SiteExecutionAdapter,SourceConflict} from './live-adapter.ts';
+import type {Database,Host} from './live-adapter.ts';
+import {ChatBookkeeping} from './chat-bookkeeping.ts';
+import type {DelegatedWriteHost} from './chat-bookkeeping.ts';
+import {SplitwiseProvider} from '../../src/providers/splitwise.ts';
+import type {Expense,Draft} from '../../src/domain.ts';
+import {cents} from '../../src/domain.ts';
+import {migrateTransport,quotaFetch,quotaStatus} from './site-transport.ts';
+
+type Session={owner:string;account:string;connection:string};
+export interface SiteBindings {
+  db:Database;
+  // All of these are server-owned settings, never tool args or browser input.
+  ownerId:string; accountId:string; connectionId:string; apiKey:string;
+  requireAuthenticatedConnection():Promise<Session>;
+  controls():Promise<{readsEnabled:boolean;writesEnabled:boolean;delegationEnabled:boolean;askBeforeWritesVerified:boolean}>;
+  request?:typeof fetch; // official provider transport; injection for tests only
+}
+const id=z.string().regex(/^[1-9]\d{0,15}$/);
+const group=z.union([id,z.literal('0')]);
+const uuid=z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+const amount=z.string().regex(/^\d{1,12}(\.\d{1,2})?$/);
+const date=z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/);
+const currency=z.string().regex(/^[A-Z]{3}$/);
+const share=z.strictObject({userId:id,paid:amount,owed:amount});
+const shares=z.array(share).min(1).max(100);
+const desc=z.string().min(1).max(255);
+const draft=z.strictObject({sourceRef:z.string().min(1).max(256),description:desc,amount,currency,date,groupId:group,shares});
+const stagedDraft=draft.extend({notes:z.literal('').optional()});
+const snapshot=z.strictObject({id,description:desc,amount,currency,date,groupId:group,shares,deleted:z.boolean(),updatedAt:date,payment:z.literal(false)});
+const patch=z.strictObject({description:desc.optional(),amount:amount.optional(),shares:shares.optional()});
+const plan=z.union([
+  z.strictObject({version:z.literal(1),kind:z.literal('create'),draft:stagedDraft}),
+  z.strictObject({version:z.literal(1),kind:z.literal('batch'),drafts:z.array(stagedDraft).length(2)}),
+  z.strictObject({version:z.literal(1),kind:z.literal('update'),before:snapshot,after:snapshot,patch}),
+  z.strictObject({version:z.literal(1),kind:z.enum(['delete','restore']),before:snapshot,after:snapshot})
+]);
+const op=z.strictObject({operationId:uuid});
+const paging={offset:z.number().int().min(0).max(500).optional(),limit:z.number().int().min(1).max(20).optional()};
+const expenseQuery=z.strictObject({groupId:group.optional(),datedAfter:date,datedBefore:date,...paging,includeDetails:z.boolean().optional()});
+const searchQuery=expenseQuery.extend({description:z.string().min(1).max(120).optional(),currency:currency.optional(),amount:amount.optional()});
+const probe=z.strictObject({code:z.string().regex(/^\d{6}$/)});
+const noArgs=z.strictObject({});
+type Tool={description:string;inputSchema:ReturnType<typeof z.toJSONSchema>;annotations:{readOnlyHint:boolean;destructiveHint:boolean;openWorldHint:boolean};invoke(args:unknown):Promise<unknown>};
+function bounds(a:string,b:string){const lo=Date.parse(a),hi=Date.parse(b);if(!Number.isFinite(lo)||!Number.isFinite(hi)||lo>hi||hi-lo>31*86400000)throw Error('Invalid date window');return {lo,hi};}
+function summary(e:Expense,details=false){return {id:e.id,groupId:e.groupId,amount:e.amount,currency:e.currency,date:e.date,deleted:e.deleted,payment:e.payment,...(details?{description:e.description,participants:e.shares.map(s=>({id:s.userId,paid:s.paid,owed:s.owed}))}:{})};}
+function preview(p:{id:string;expires:number;plan:unknown}){return {operationId:p.id,expiresAt:new Date(p.expires).toISOString(),plan:p.plan,approval:'Review the exact plan and obtain fresh explicit current-chat approval before execute_bookkeeping.'};}
+export async function migrateSite(b:SiteBindings){
+  // Trusted deployment/setup function, not an MCP tool.
+  await migrateTransport(b.db);
+  const r=await b.db.prepare('CREATE TABLE IF NOT EXISTS emcp_v20_probes (owner TEXT NOT NULL, account TEXT NOT NULL, code TEXT NOT NULL, PRIMARY KEY(owner,account,code))').run();
+  if(!r.success)throw Error('Probe migration failed');
+  await new SiteExecutionAdapter(b.db,new SplitwiseProvider(b.apiKey||'synthetic-unconfigured'),{requireOwner:async()=>{throw Error('Migration only');},writesEnabled:async()=>false,verifyOwnerReview:async()=>false}).migrate();
+}
+export function createSiteTools(b:SiteBindings):Readonly<Record<string,Tool>>{
+  if(!b.ownerId||!b.accountId||!b.connectionId)throw Error('Owner binding unavailable');
+  // The host must supply a request-scoped authenticated session callback.
+  const requireOwner=async()=>{
+    const s=await b.requireAuthenticatedConnection();
+    if(s.owner!==b.ownerId||s.account!==b.accountId||s.connection!==b.connectionId)throw Error('Owner access unavailable');
+    return {owner:s.owner,account:s.account};
+  };
+  const writesEnabled=async()=>{await requireOwner();const c=await b.controls();return c.readsEnabled===true&&c.writesEnabled===true&&c.askBeforeWritesVerified===true;};
+  const host:DelegatedWriteHost={requireOwner,writesEnabled,verifyOwnerReview:async()=>false,ownerDelegationEnabled:async(i)=>{await requireOwner();return i.owner===b.ownerId&&i.account===b.accountId&&(await b.controls()).delegationEnabled===true;}};
+  const transport=quotaFetch(b.db,b.accountId,b.request??fetch);
+  // Guard EVERY provider request, including preflight and read-back. A revoked
+  // owner cannot dispatch; disabling writes must not prevent read reconciliation.
+  const provider=new SplitwiseProvider(b.apiKey||'synthetic-unconfigured',async(input,init)=>{
+    await requireOwner();const c=await b.controls();
+    if(!b.apiKey||c.readsEnabled!==true)throw Error('Provider access disabled');
+    if(init?.method==='POST'&&(!await writesEnabled()||!await host.ownerDelegationEnabled({owner:b.ownerId,account:b.accountId})))throw Error('Provider write disabled');
+    return transport(input,init);
+  });
+  const adapter=new SiteExecutionAdapter(b.db,provider,host),chat=new ChatBookkeeping(b.db,provider,host);
+  const checkAccount=async()=>{if(await provider.accountId()!==b.accountId)throw Error('Provider account mismatch');};
+  const tools:Record<string,Tool>=Object.create(null);
+  function add<S extends z.ZodType>(name:string,schema:S,description:string,read:boolean,destructive:boolean,world:boolean,fn:(a:z.infer<S>)=>Promise<unknown>){
+    tools[name]={description,inputSchema:z.toJSONSchema(schema),annotations:{readOnlyHint:read,destructiveHint:destructive,openWorldHint:world},invoke:async(raw)=>{
+      try{
+        await requireOwner();
+        const a=schema.parse(raw);return await fn(a);
+      }catch(e){
+        // Never return upstream bodies, raw exceptions, secrets or stack traces.
+        if(e instanceof SourceConflict)return {error:e.code,operationId:e.operationId};
+        if(e instanceof z.ZodError)return {error:'invalid_tool_arguments'};
+        return {error:'operation_unavailable_check_status'};
+      }
+    }};
+  }
+  add('get_expense_mcp_info',noArgs,'Read version, private control state and local quota; no provider request.',true,false,false,async()=>({version:'20.0-beta.1',controls:await b.controls(),quota:await quotaStatus(b.db,b.accountId)}));
+  add('run_confirmation_probe',probe,'Record a fictional marker only, to test native confirmation. No provider request.',false,false,false,async(a)=>{
+    const r=await b.db.prepare('INSERT OR IGNORE INTO emcp_v20_probes VALUES(?,?,?)').bind(b.ownerId,b.accountId,a.code).run();
+    if(!r.success)throw Error('Probe unavailable');
+    return {code:a.code,executed:true,synthetic:true};
+  });
+  add('get_confirmation_probe_status',probe,'Read fictional marker status. No provider request.',true,false,false,async(a)=>({code:a.code,executed:!!await b.db.prepare('SELECT code FROM emcp_v20_probes WHERE owner=? AND account=? AND code=?').bind(b.ownerId,b.accountId,a.code).first(),synthetic:true}));
+  add('check_splitwise_connection',noArgs,'Check configured owner account with a read-only provider request.',true,false,true,async()=>{await checkAccount();return {connected:true};});
+  add('list_groups',z.strictObject({groupId:id.optional(),includeNames:z.boolean().optional(),includeParticipants:z.boolean().optional(),...paging}),'List owner-visible groups, with optional names and participant IDs.',true,false,true,async(a)=>{
+    await checkAccount();const rows=await provider.listGroups();const matching=rows.filter(g=>!a.groupId||g.id===a.groupId),offset=a.offset??0,limit=a.limit??20;
+    return {items:matching.slice(offset,offset+limit).map(g=>({id:g.id,...(a.includeNames?{name:g.name}:{}),...(a.groupId&&a.includeParticipants?{participants:g.members?.map((m:{id:string;name:string})=>({id:m.id,...(a.includeNames?{name:m.name}:{})}))??[]}: {})})),nextOffset:offset+limit<matching.length?offset+limit:null,complete:offset+limit>=matching.length};
+  });
+  add('list_friends',z.strictObject({includeNames:z.boolean().optional(),...paging}),'List owner-visible friends without contact details.',true,false,true,async(a)=>{
+    await checkAccount();const rows=await provider.listFriends(),offset=a.offset??0,limit=a.limit??20;
+    return {items:rows.slice(offset,offset+limit).map(g=>({id:g.id,...(a.includeNames?{name:g.name}:{})})),nextOffset:offset+limit<rows.length?offset+limit:null,complete:offset+limit>=rows.length};
+  });
+  add('get_expense',z.strictObject({id,includeDetails:z.boolean().optional()}),'Read one owner-visible expense.',true,false,true,async(a)=>{await checkAccount();const e=await provider.getExpense(a.id);if(e.id!==a.id)throw Error('Provider ID mismatch');return summary(e,a.includeDetails);});
+  async function scan(a:z.infer<typeof searchQuery>,maxPages:number){
+    const {lo,hi}=bounds(a.datedAfter,a.datedBefore);await checkAccount();
+    let offset=a.offset??0,scanned=0;const limit=a.limit??20,found:ReturnType<typeof summary>[]=[],seen=new Set<string>();
+    for(let page=0;page<maxPages;page++){
+      const rows=await provider.listExpenses({groupId:a.groupId,datedAfter:a.datedAfter,datedBefore:a.datedBefore,offset,limit:20});
+      if(rows.length>20)throw Error('Invalid provider page');
+      for(const e of rows){
+        offset++;scanned++;if(seen.has(e.id))throw Error('Unstable provider pagination');seen.add(e.id);
+        const time=Date.parse(e.date);if(!Number.isFinite(time))throw Error('Invalid provider date');
+        if(e.deleted||e.payment!==false||(a.groupId!==undefined&&e.groupId!==a.groupId)||time<lo||time>hi||
+          (a.currency&&a.currency!==e.currency)||(a.description&&!e.description.toLowerCase().includes(a.description.toLowerCase()))||
+          (a.amount!==undefined&&cents(a.amount)!==cents(e.amount)))continue;
+        found.push(summary(e,a.includeDetails));
+        if(found.length===limit)return {expenses:found,scanned,complete:false,nextOffset:offset};
+      }
+      if(rows.length<20)return {expenses:found,scanned,complete:true,nextOffset:null};
+    }
+    return {expenses:found,scanned,complete:false,nextOffset:offset};
+  }
+  add('list_expenses',expenseQuery,'Read bounded expense page, date range at most 31 days. Follow nextOffset; partial coverage is not absence.',true,false,true,a=>scan(a,1));
+  add('search_expenses',searchQuery,'Search up to three provider pages; matching results are not proof of uniqueness.',true,false,true,a=>scan(a,3));
+  add('preview_live_expense_create',draft,'Stage incurred expense using original source reference. No provider write; fresh approval required.',false,false,true,async(a)=>preview(await adapter.previewCreate(a as Draft)));
+  add('preview_live_expense_batch_create',z.strictObject({drafts:z.array(draft).length(2)}),'Stage exactly two incurred expenses; no provider write.',false,false,true,async(a)=>preview(await adapter.previewBatch(a.drafts)));
+  add('preview_live_expense_update',patch.extend({expenseId:id}),'Stage description or amount and exact shares correction. No provider write.',false,false,true,async(a)=>{const {expenseId,...p}=a;return preview(await adapter.previewExisting(expenseId,'update',p));});
+  for(const kind of ['delete','restore'] as const)add('preview_live_expense_'+kind,z.strictObject({expenseId:id}),'Stage '+kind+' of an ordinary expense. No provider write.',false,false,true,async(a)=>preview(await adapter.previewExisting(a.expenseId,kind)));
+  add('get_bookkeeping_plan',op,'Read exact staged plan and expiry. Do not execute without fresh explicit current-chat approval. Eligibility advisory only.',true,false,false,a=>chat.getBookkeepingPlan(a.operationId,host));
+  add('get_bookkeeping_status',op,'Read existing journal status and persisted verified receipts. Never retry unknown.',true,false,false,async(a)=>{
+    const s=await adapter.status(a.operationId);return {...s,items:s.items.map(i=>({...i,retryable:['blocked','partial'].includes(s.state)&&i.state==='pending'&&!i.remoteId&&i.failureCode!=='possible_duplicate'&&i.failureCode!=='duplicate_source'}))};
+  });
+  add('cancel_bookkeeping_preview',op,'Cancel only an unsent preview at explicit owner request; releases reservations. Never cancel unknown.',false,true,false,async(a)=>{await adapter.cancel(a.operationId);return {state:'cancelled'};});
+  add('reconcile_bookkeeping_outcome',op.extend({observedRemoteId:id.optional()}),'Read provider and reconcile exact observed outcome. Changes journal only, never resends.',false,false,true,a=>adapter.reconcileUnknown(a.operationId,a.observedRemoteId));
+  add('execute_bookkeeping',op.extend({expectedPlan:plan}),'Execute exact stored plan only after explicit current-chat approval. Never scheduled/background writes. Native confirmation required. Never retry uncertain outcomes.',false,true,true,a=>chat.executeDelegated(a.operationId,a.expectedPlan,host));
+  return Object.freeze(tools);
+}
