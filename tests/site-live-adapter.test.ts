@@ -332,3 +332,87 @@ test('v18 partially completed batch releases only proven unsent source',async()=
     assert.equal((await f.adapter.approveAndExecute(q.id)).state,'verified');assert.equal(f.count,2);
   }finally{f.db.db.close();}
 });
+
+test('v19 another chat recovers exact stored plan without creating another reservation or provider calls',async()=>{
+  const f=await fixture();try{
+    const p=await f.adapter.previewCreate(draft);
+    const before=f.db.db.prepare('SELECT * FROM emcp_v12_operations').all();
+    const sources=f.db.db.prepare('SELECT * FROM emcp_v12_sources').all();
+    let reads=0;
+    const provider=new Proxy(f.provider,{get(target,key){const v=Reflect.get(target,key);if(typeof v!=='function')return v;return (...args:unknown[])=>{reads++;return Reflect.apply(v,target,args);};}});
+    const chat=new ChatBookkeeping(f.db,provider,f.host);
+    const delegated={...f.host,ownerDelegationEnabled:async()=>true};
+    const result=await chat.getBookkeepingPlan(p.id,delegated);
+    assert.equal(result.operationId,p.id);assert.deepEqual(result.plan,p.plan);
+    assert.equal(result.expiresAt,new Date(p.expires).toISOString());
+    assert.equal(result.eligibleForReview,true);assert.equal(result.approvalRequired,true);
+    assert.equal(result.executionEligibility,'advisory_only');assert.equal(result.reason,'fresh_approval_required');
+    assert.equal(reads,0);assert.equal(f.count,0);
+    assert.deepEqual(f.db.db.prepare('SELECT * FROM emcp_v12_operations').all(),before);
+    assert.deepEqual(f.db.db.prepare('SELECT * FROM emcp_v12_sources').all(),sources);
+    const tampered=structuredClone(result.plan);
+    if(tampered.kind!=='create')throw Error('fixture');tampered.draft.description='changed';
+    await assert.rejects(new ChatBookkeeping(f.db,f.provider,f.host).executeDelegated(p.id,tampered,delegated));
+    assert.equal(f.count,0);
+  }finally{f.db.db.close();}
+});
+test('v19 plan read does not disclose other owner/account data and rejects integrity corruption',async()=>{
+  const f=await fixture();try{
+    const p=await f.adapter.previewCreate(draft);
+    const chat=new ChatBookkeeping(f.db,f.provider,f.host);
+    const delegated={...f.host,ownerDelegationEnabled:async()=>true};
+    const wrong={...delegated,requireOwner:async()=>({owner:'other',account:'1'})};
+    await assert.rejects(chat.getBookkeepingPlan(p.id,wrong));
+    f.owner='other';await assert.rejects(chat.getBookkeepingPlan(p.id,delegated));f.owner='owner-a';
+    f.account='99';await assert.rejects(chat.getBookkeepingPlan(p.id,delegated));f.account='1';
+    f.db.db.prepare('UPDATE emcp_v12_operations SET payload=? WHERE id=?').run('{}',p.id);
+    await assert.rejects(chat.getBookkeepingPlan(p.id,delegated));assert.equal(f.count,0);
+  }finally{f.db.db.close();}
+});
+test('v19 expired plan stays read-only and requires replacement, not stale execution',async()=>{
+  const f=await fixture();try{
+    const p=await f.adapter.previewCreate(draft);
+    f.db.db.prepare('UPDATE emcp_v12_operations SET expires=0 WHERE id=?').run(p.id);
+    const chat=new ChatBookkeeping(f.db,f.provider,f.host);
+    const delegated={...f.host,ownerDelegationEnabled:async()=>true};
+    const r=await chat.getBookkeepingPlan(p.id,delegated);
+    assert.deepEqual(r.plan,p.plan);assert.equal(r.expired,true);
+    assert.equal(r.eligibleForReview,false);assert.equal(r.reason,'preview_expired');
+    assert.equal((await f.adapter.status(p.id)).state,'previewed');
+    await assert.rejects(chat.executeDelegated(p.id,r.plan,delegated));assert.equal(f.count,0);
+    await assert.rejects(f.adapter.previewCreate(draft));
+    await f.adapter.cancel(p.id);
+    const next=await f.adapter.previewCreate(draft);
+    assert.notEqual(next.id,p.id);assert.equal(f.count,0);
+  }finally{f.db.db.close();}
+});
+test('v19 disabled writes, disabled delegation and missing reservation cannot be presented as eligible',async()=>{
+  const f=await fixture();try{
+    const p=await f.adapter.previewCreate(draft);
+    const chat=new ChatBookkeeping(f.db,f.provider,f.host);
+    const delegated={...f.host,ownerDelegationEnabled:async()=>true};
+    f.enabled=false;
+    assert.equal((await chat.getBookkeepingPlan(p.id,delegated)).reason,'writes_disabled');
+    f.enabled=true;
+    assert.equal((await chat.getBookkeepingPlan(p.id,{...delegated,ownerDelegationEnabled:async()=>false})).reason,'delegation_unavailable');
+    f.db.db.prepare('DELETE FROM emcp_v12_sources WHERE operation_id=?').run(p.id);
+    assert.equal((await chat.getBookkeepingPlan(p.id,delegated)).reason,'journal_inconsistent');
+    assert.equal(f.count,0);
+  }finally{f.db.db.close();}
+});
+test('v19 terminal and uncertain operations are not eligible; account lock is visible without exposing other plans',async()=>{
+  const f=await fixture();try{
+    const a=await f.adapter.previewCreate(draft);
+    const b=await f.adapter.previewCreate({...draft,sourceRef:'order:fixture-b',description:'Demo train'});
+    const chat=new ChatBookkeeping(f.db,f.provider,f.host);
+    const delegated={...f.host,ownerDelegationEnabled:async()=>true};
+    f.failAfterWrite=true;assert.equal((await f.adapter.approveAndExecute(a.id)).state,'unknown');
+    const unknown=await chat.getBookkeepingPlan(a.id,delegated);
+    assert.equal(unknown.eligibleForReview,false);assert.equal(unknown.reason,'not_previewed');
+    assert.equal((await chat.getBookkeepingPlan(b.id,delegated)).reason,'account_locked');
+    assert.equal((await f.adapter.reconcileUnknown(a.id,'101')).state,'verified');
+    assert.equal((await chat.getBookkeepingPlan(a.id,delegated)).eligibleForReview,false);
+    assert.equal((await chat.getBookkeepingPlan(b.id,delegated)).eligibleForReview,true);
+    assert.equal(f.count,1);
+  }finally{f.db.db.close();}
+});
