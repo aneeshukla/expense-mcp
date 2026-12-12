@@ -12,7 +12,7 @@ export class SplitwiseProvider implements ExpenseProvider {
     const url=new URL(path,BASE);if(query)url.search=new URLSearchParams(query).toString();
     const res=await this.request(url,{method:body?'POST':'GET',headers:{Authorization:`Bearer ${this.key}`,Accept:'application/json',...(body&&!(body instanceof FormData)?{'Content-Type':'application/json'}:{})},body:body instanceof FormData?body:body?JSON.stringify(body):undefined,redirect:'error',signal:AbortSignal.timeout(15000)});
     if(!res.ok)throw new Error(`Splitwise HTTP ${res.status}`);
-    const reader=res.body?.getReader();if(!reader)throw new Error('Empty response');let size=0;const chunks:Uint8Array[]=[];while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>16*1024*1024){await reader.cancel();throw new Error('Response exceeds limit');}chunks.push(value);}const data=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const reader=res.body?.getReader();if(!reader)throw new Error('Empty response');let size=0;const chunks:Uint8Array[]=[];while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>16*1024*1024){await reader.cancel();throw new Error('Response exceeds limit');}chunks.push(value);}const bytes=new Uint8Array(size);let pos=0;for(const chunk of chunks){bytes.set(chunk,pos);pos+=chunk.length;}const data=JSON.parse(new TextDecoder().decode(bytes));
     if(!data||typeof data!=='object'||data.success===false||(data.errors&&Object.keys(data.errors).length))throw new Error('Splitwise rejected request');return data;
   }
   async accountId(){const x=await this.call('get_current_user');if(x.user?.id==null)throw new Error('Missing account ID');return String(x.user.id);}
