@@ -70,7 +70,16 @@ export class ChatBookkeeping {
   async getBookkeepingPlan(operationId:string,delegated:DelegatedWriteHost){
     const identity=await this.host.requireOwner(),other=await delegated.requireOwner();
     if(!identity.owner||!identity.account||identity.owner!==other.owner||identity.account!==other.account)throw Error('Owner mismatch');
-    const a=new SiteExecutionAdapter(this.db,this.provider,this.host);
+    const scoped:Host={
+      requireOwner:async()=>{
+        const current=await this.host.requireOwner();
+        if(current.owner!==identity.owner||current.account!==identity.account)throw Error('Owner mismatch');
+        return current;
+      },
+      writesEnabled:()=>this.host.writesEnabled(),
+      verifyOwnerReview:async()=>false
+    };
+    const a=new SiteExecutionAdapter(this.db,this.provider,scoped);
     const snapshot=await a.getBookkeepingPlan(operationId);
     // Do not disclose the plan if the authenticated connection changed.
     const current=await this.host.requireOwner(),currentDelegated=await delegated.requireOwner();
