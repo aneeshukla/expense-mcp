@@ -1,7 +1,7 @@
 // Runtime-independent Site execution adapter. Only the trusted host can construct
 // an instance and invoke approveAndExecute from its authenticated owner review UI.
 // Never register approveAndExecute as an MCP tool. No secrets or host-specific IDs.
-import {prepareCreate,prepareBatch,prepareExisting,prepareComment,appendRawNote,matchesBefore,matchesAfter,verifyCreated} from './expense-plans.ts';
+import {prepareCreate,prepareBatch,prepareExisting,prepareComment,appendRawNote,structuralUpdate,matchesBefore,matchesAfter,verifyCreated} from './expense-plans.ts';
 import type {Plan,Patch} from './expense-plans.ts';
 import type {Draft,Expense,ExpenseProvider,ExpenseComment} from '../../src/domain.ts';
 import {cents,validate} from '../../src/domain.ts';
@@ -124,8 +124,9 @@ export class SiteExecutionAdapter {
   async previewExisting(id:string,kind:'update'|'delete'|'restore',patch?:Patch){
     if(!validRemoteId(id))throw Error('Invalid target');
     const i=await this.verifiedIdentity(),current=await this.provider.getExpense(id);
-    if(current.id!==id)throw Error('Unexpected expense');
+    if(current.id!==id||!current.shares.some(s=>s.userId===i.account))throw Error('Unexpected or unauthorized expense');
     const plan=prepareExisting(current,kind,patch);
+    if(plan.kind==='update'&&structuralUpdate(plan.patch))await this.checkUpdateScope(plan,i);
     if(plan.kind==='update'&&plan.patch.categoryId!==undefined)await this.assertCategory(plan.patch.categoryId);
     const preserved=await retained(current);
     const preservedAfter=plan.kind==='update'&&plan.patch.appendNote!==undefined?await retained({...current,notes:appendRawNote(current.notes,plan.patch.appendNote)}):undefined;
@@ -217,7 +218,16 @@ export class SiteExecutionAdapter {
     if(!ns||ns!==namespace(prior.sourceRef)||Math.abs(Date.parse(prior.date)-Date.parse(d.date))<300000)return false;
     return verifyCreated(prior,e,e.id,m[0])&&verifyCreated(prior,await this.provider.getExpense(e.id),e.id,m[0]);
   }
-  private async eligible(d:Draft,i:Identity){
+  private async checkUpdateScope(plan:Extract<Plan,{kind:'update'}>,i:Identity){
+    if(plan.patch.currency!==undefined){if(!this.provider.listCurrencies||!(await this.provider.listCurrencies()).includes(plan.after.currency))throw Error('Provider currency unavailable');}
+    if(!plan.after.shares.some(s=>s.userId===i.account))throw Error('Owner must remain a participant');
+    if(plan.before.groupId!==plan.after.groupId&&plan.before.groupId!=='0'){
+      const groups=await this.provider.listGroups() as {id:string;members?:{id:string}[]}[];
+      if(!groups.find(g=>g.id===plan.before.groupId)?.members?.some(m=>m.id===i.account))throw Error('Original group membership unavailable');
+    }
+    await this.eligible({sourceRef:'edit:'+plan.before.id,description:plan.after.description,amount:plan.after.amount,currency:plan.after.currency,date:plan.after.date,groupId:plan.after.groupId,shares:plan.after.shares},i,plan.before.id);
+  }
+  private async eligible(d:Draft,i:Identity,excludeId?:string){
     const account=i.account;
     // Require actual owner participation; do not record obligations solely for others.
     if(!d.shares.some(s=>s.userId===account))throw Error('Owner is not a participant');
@@ -230,7 +240,7 @@ export class SiteExecutionAdapter {
       if(expenses.length>100)throw Error('Invalid duplicate scan');
       for(const e of expenses){
         if(!e.id||seen.has(e.id))throw Error('Unstable duplicate pagination');seen.add(e.id);
-        if(e.deleted||e.groupId!==d.groupId||e.currency!==d.currency)continue;
+        if(e.id===excludeId||e.deleted||e.groupId!==d.groupId||e.currency!==d.currency)continue;
         if(!Number.isFinite(Date.parse(e.date)))throw Error('Unverified expense date');
         if(Math.abs(Date.parse(e.date)-when)>span)continue;
         if(d.sourceRef.startsWith('order:')&&[...e.notes.matchAll(/(?:^|\s)Order\s*#\s*([A-Za-z0-9._-]+)(?=\s|$)/gi)].some(m=>m[1]===d.sourceRef.slice(6)))throw new PreflightFailure('duplicate_source',e.id);
@@ -285,6 +295,7 @@ export class SiteExecutionAdapter {
           const current=await this.provider.getExpense(plan.before.id);currentExpense=current;
           if(!matchesBefore(plan,current)||await retained(current)!==preserved||!current.shares.some(s=>s.userId===i.account))throw Error('Stale or unauthorized expense');
           if(plan.kind==='update'&&plan.patch.categoryId!==undefined)await this.assertCategory(plan.patch.categoryId);
+          if(plan.kind==='update'&&structuralUpdate(plan.patch))await this.checkUpdateScope(plan,i);
           if(plan.kind==='comment'){
             if(!this.provider.expenseComments||!this.provider.createComment)throw Error('Comment unavailable');
             existingComments=await this.provider.expenseComments(plan.before.id);
