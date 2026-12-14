@@ -43,6 +43,10 @@ async function setup(){
       if(state.failCommentRead&&state.commentPosts>0)throw Error('fictional comment read failure');
       return json({comments:comments.filter(x=>String(x.relation_id)===url.searchParams.get('expense_id'))});
     }
+    if(endpoint.startsWith('delete_comment/')){
+      const row=comments.find(c=>String(c.id)===endpoint.split('/')[1]);if(!row)throw Error('Missing fixture comment');
+      state.commentPosts++;row.deleted_at=new Date().toISOString();return json({comment:row});
+    }
     if(endpoint==='create_comment'){
       state.commentPosts++;const p=JSON.parse(String(init?.body));
       const comment={id:300+state.commentPosts,relation_id:p.expense_id,relation_type:'ExpenseComment',comment_type:'User',content:p.content,created_at:new Date().toISOString(),deleted_at:null,user:{id:1,first_name:'Fixture',email:'private@example.invalid'}};
@@ -341,5 +345,50 @@ test('v23 receipt verification and itemized split work without API calls',async(
     assert.deepEqual(split.shares,[{userId:'1',paid:'10.01',owed:'5.51'},{userId:'2',paid:'0.00',owed:'4.50'}]);assert.equal(split.approvalRequiredForWrite,true);
     assert.ok((await f.call('calculate_itemized_split',{...args,total:'10.02'})).error);
     assert.equal(f.state.requests,before);assert.equal(f.state.posts,0);
+  }finally{f.db.sqlite.close();}
+});
+
+test('v24 modified and deleted expense reads filter by modification time and minimize actors',async()=>{
+  const f=await setup();try{
+    addMetadataFixture(f);f.enable();
+    f.rows[0].updated_at='2025-02-01T12:00:00Z';f.rows[0].deleted_at='2025-02-01T12:00:00Z';f.rows[0].deleted_by={id:2,first_name:'Fixture',email:'private@example.invalid'};
+    f.rows.push({...structuredClone(f.rows[0]),id:202,deleted_at:null,deleted_by:null,updated_at:'2025-02-02T10:00:00Z'});
+    const q={updatedAfter:'2025-02-01T00:00:00Z',updatedBefore:'2025-02-03T00:00:00Z'};
+    const all=await f.call('search_modified_expenses',q);assert.deepEqual(all.expenses.map((e:any)=>e.id),['201','202']);
+    const deleted=await f.call('list_deleted_expenses',q);assert.equal(deleted.expenses.length,1);assert.equal(deleted.expenses[0].deletedBy.id,'2');assert.equal(deleted.expenses[0].deletedAt,'2025-02-01T12:00:00.000Z');assert.ok(!JSON.stringify(deleted).includes('private@example.invalid'));
+    const receipt=await f.call('get_expense_receipt_status',{expenseId:'202'});assert.equal(receipt.hasReceipt,false);assert.equal(receipt.contentAvailable,false);
+    assert.equal(f.state.posts+f.state.updatePosts+f.state.commentPosts,0);
+  }finally{f.db.sqlite.close();}
+});
+test('v24 note replacement and clearing preserves markers and order references',async()=>{
+  const f=await setup();try{
+    const marker=addMetadataFixture(f);f.enable();
+    f.rows[0].details='Original note\nOrder # fixture-123\n'+marker;
+    assert.ok((await f.call('preview_live_expense_update',{expenseId:'201',replaceNote:''})).error);
+    assert.ok((await f.call('preview_live_expense_update',{expenseId:'201',replaceNote:'Order # fixture-123',appendNote:'Other'})).error);
+    const p=await f.call('preview_live_expense_update',{expenseId:'201',replaceNote:'Corrected note\nOrder # fixture-123'});
+    assert.ok(p.operationId);assert.equal(p.plan.after.notes,'Corrected note\nOrder # fixture-123');assert.ok(!JSON.stringify(p.plan).includes(marker));
+    const wrong=structuredClone(p.plan);wrong.patch.replaceNote='Changed';
+    assert.ok((await f.call('execute_bookkeeping',{operationId:p.operationId,expectedPlan:wrong})).error);assert.equal(f.state.updatePosts,0);
+    assert.equal((await f.call('execute_bookkeeping',{operationId:p.operationId,expectedPlan:p.plan})).verified,true);
+    assert.equal(f.rows[0].details,'Corrected note\nOrder # fixture-123\n'+marker);
+    f.rows[0].details='Other note\n'+marker;
+    const q=await f.call('preview_live_expense_update',{expenseId:'201',replaceNote:''});
+    assert.ok(q.operationId);assert.equal((await f.call('execute_bookkeeping',{operationId:q.operationId,expectedPlan:q.plan})).verified,true);assert.equal(f.rows[0].details,marker);
+  }finally{f.db.sqlite.close();}
+});
+test('v24 own comment deletion requires exact approval and a tombstone read-back',async()=>{
+  const f=await setup();try{
+    addMetadataFixture(f);f.enable();
+    assert.ok((await f.call('preview_delete_expense_comment',{expenseId:'201',commentId:'250'})).error);
+    const post=await f.call('preview_expense_comment',{expenseId:'201',content:'Fictional comment'});
+    assert.equal((await f.call('execute_bookkeeping',{operationId:post.operationId,expectedPlan:post.plan})).verified,true);
+    const p=await f.call('preview_delete_expense_comment',{expenseId:'201',commentId:'301'});
+    assert.ok(p.operationId);assert.equal(p.plan.comment.content,'Fictional comment');assert.equal(f.state.commentPosts,1);
+    const wrong=structuredClone(p.plan);wrong.comment.content='Changed';
+    assert.ok((await f.call('execute_bookkeeping',{operationId:p.operationId,expectedPlan:wrong})).error);assert.equal(f.state.commentPosts,1);
+    const result=await f.call('execute_bookkeeping',{operationId:p.operationId,expectedPlan:p.plan});assert.equal(result.verified,true);assert.ok(result.items[0].commentReceipt.deletedAt);assert.equal(f.state.commentPosts,2);
+    assert.ok((await f.call('preview_delete_expense_comment',{expenseId:'201',commentId:'301'})).error);
+    assert.equal((await f.call('get_expense_comments',{expenseId:'201'})).items.length,1);
   }finally{f.db.sqlite.close();}
 });
