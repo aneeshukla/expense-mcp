@@ -33,7 +33,7 @@ const draft=z.strictObject({sourceRef:z.string().min(1).max(256),description:des
 const stagedDraft=draft;
 const snapshot=z.strictObject({id,description:desc,amount,currency,date,groupId:group,shares,deleted:z.boolean(),updatedAt:date,payment:z.literal(false),categoryId:id.nullable().optional(),notes:z.string().max(2000).optional()});
 const textField=z.string().min(1).max(1000);
-const patch=z.strictObject({description:desc.optional(),amount:amount.optional(),shares:shares.optional(),categoryId:id.optional(),appendNote:textField.optional(),date:date.optional(),groupId:group.optional(),currency:currency.optional()});
+const patch=z.strictObject({description:desc.optional(),amount:amount.optional(),shares:shares.optional(),categoryId:id.optional(),appendNote:textField.optional(),replaceNote:z.string().max(1000).optional(),date:date.optional(),groupId:group.optional(),currency:currency.optional()});
 const plan=z.union([
   z.strictObject({version:z.literal(1),kind:z.literal('create'),draft:stagedDraft}),
   z.strictObject({version:z.literal(1),kind:z.literal('batch'),drafts:z.array(stagedDraft).length(2)}),
@@ -55,7 +55,7 @@ const probe=z.strictObject({code:z.string().regex(/^\d{6}$/)});
 const noArgs=z.strictObject({});
 type Tool={description:string;inputSchema:ReturnType<typeof z.toJSONSchema>;annotations:{readOnlyHint:boolean;destructiveHint:boolean;openWorldHint:boolean};invoke(args:unknown):Promise<unknown>};
 function bounds(a:string,b:string){const lo=Date.parse(a),hi=Date.parse(b);if(!Number.isFinite(lo)||!Number.isFinite(hi)||lo>hi||hi-lo>31*86400000)throw Error('Invalid date window');return {lo,hi};}
-function summary(e:Expense,details=false){return {id:e.id,groupId:e.groupId,amount:e.amount,currency:e.currency,date:e.date,deleted:e.deleted,payment:e.payment,...(details?{...expenseAudit(e),category:e.category??null,notes:e.notesAvailable===false?null:visibleExpenseNotes(e.notes).slice(0,4000),notesTruncated:e.notesAvailable===false?false:visibleExpenseNotes(e.notes).length>4000,description:e.description,participants:e.shares.map(s=>({id:s.userId,paid:s.paid,owed:s.owed}))}:{})};}
+function summary(e:Expense,details=false){return {id:e.id,groupId:e.groupId,amount:e.amount,currency:e.currency,date:e.date,deleted:e.deleted,payment:e.payment,...(details?{...expenseAudit(e),deletedAt:e.deletedAt??null,deletedBy:e.deletedBy??null,hasReceipt:e.hasReceipt??null,category:e.category??null,notes:e.notesAvailable===false?null:visibleExpenseNotes(e.notes).slice(0,4000),notesTruncated:e.notesAvailable===false?false:visibleExpenseNotes(e.notes).length>4000,description:e.description,participants:e.shares.map(s=>({id:s.userId,paid:s.paid,owed:s.owed}))}:{})};}
 function preview(p:{id:string;expires:number;plan:unknown}){return {operationId:p.id,expiresAt:new Date(p.expires).toISOString(),plan:p.plan,approval:'Review the exact plan and obtain fresh explicit current-chat approval before execute_bookkeeping.'};}
 export async function migrateSite(b:SiteBindings){
   // Trusted deployment/setup function, not an MCP tool.
@@ -161,6 +161,34 @@ export function createSiteTools(b:SiteBindings):Readonly<Record<string,Tool>>{
   }
   add('list_expenses',expenseQuery,'Read bounded expense page, date range at most 31 days. Set includeDetails for creator/editor metadata and shares. Follow nextOffset; partial coverage is not absence.',true,false,true,a=>scan(a,1));
   add('search_expenses',searchQuery,'Search up to three provider pages; matching results are not proof of uniqueness. Set includeDetails for creator/editor metadata and shares.',true,false,true,a=>scan(a,3));
+  const auditQuery=z.strictObject({friendId:id.optional(),groupId:group.optional(),updatedAfter:date,updatedBefore:date,deletedOnly:z.boolean().optional(),includeDetails:z.boolean().optional(),...paging});
+  async function auditScan(a:z.infer<typeof auditQuery>,deletedOnly=false){
+    const {lo,hi}=bounds(a.updatedAfter,a.updatedBefore);await checkAccount();
+    let offset=a.offset??0,scanned=0,unclassified=0;const limit=a.limit??20,found:unknown[]=[],seen=new Set<string>();
+    for(let page=0;page<3;page++){
+      const rows=await provider.listExpenses({groupId:a.groupId,friendId:a.friendId,updatedAfter:a.updatedAfter,updatedBefore:a.updatedBefore,offset,limit:20});
+      if(rows.length>20)throw Error('Invalid provider page');
+      for(const e of rows){
+        offset++;scanned++;if(seen.has(e.id))throw Error('Unstable audit pagination');seen.add(e.id);
+        if((a.groupId!==undefined&&e.groupId!==a.groupId)||!e.shares.some(s=>s.userId===b.accountId)||(a.friendId!==undefined&&!e.shares.some(s=>s.userId===a.friendId)))continue;
+        if(e.payment===undefined){unclassified++;continue;}if(e.payment!==false)continue;
+        if((deletedOnly||a.deletedOnly)&&!e.deleted)continue;
+        const t=Date.parse(e.updatedAt??'');if(!Number.isFinite(t)){unclassified++;continue;}
+        if(t<lo||t>hi)continue;
+        found.push(summary(e,a.includeDetails??true));
+        if(found.length===limit)return {expenses:found,scanned,unclassified,complete:false,nextOffset:offset,warning:'Provider-visible changes only; deleted records may be omitted upstream.'};
+      }
+      if(rows.length<20)return {expenses:found,scanned,unclassified,complete:unclassified===0,nextOffset:null,warning:'Provider-visible changes only; deleted records may be omitted upstream.'};
+    }
+    return {expenses:found,scanned,unclassified,complete:false,nextOffset:offset,warning:'Partial provider-visible changes; continue paging.'};
+  }
+  add('search_modified_expenses',auditQuery,'Search ordinary expenses by provider modification timestamp, including old purchase dates and available deleted records; max 31 days. Not a complete historical audit.',true,false,true,a=>auditScan(a));
+  add('list_deleted_expenses',auditQuery,'List provider-visible deleted ordinary expenses by modification window; absence is not proof no deletions occurred.',true,false,true,a=>auditScan(a,true));
+  add('get_expense_receipt_status',z.strictObject({expenseId:id}),'Check whether an owner-participating expense has a receipt. No receipt image, URL, upload or external fetch.',true,false,true,async(a)=>{
+    await checkAccount();const e=await provider.getExpense(a.expenseId);
+    if(e.id!==a.expenseId||e.payment!==false||e.deleted||!e.shares.some(s=>s.userId===b.accountId))throw Error('Expense unavailable');
+    return {expenseId:e.id,hasReceipt:e.hasReceipt??null,contentAvailable:false};
+  });
   add('get_settlement_history',expenseQuery,'Read existing recorded settlements only, not payment initiation or proof of external transfer. Provider repayment directions and confirmation status may be unavailable.',true,false,true,a=>scan(a,3,true));
   async function report(a:z.infer<typeof reportQuery>){
     const {lo,hi}=bounds(a.datedAfter,a.datedBefore);await checkAccount();
@@ -194,7 +222,7 @@ export function createSiteTools(b:SiteBindings):Readonly<Record<string,Tool>>{
   add('calculate_itemized_split',itemized,'Calculate exact per-item equal or explicit allocations including discounts, taxes and fees. Requires printed total and actual paid shares. No provider access or write; review result before staging a separate expense.',true,false,false,async(a)=>itemizedSplit(a));
   add('preview_live_expense_create',draft,'Stage incurred expense using original source reference, optional category and note. No provider write; fresh approval required.',false,false,true,async(a)=>preview(await adapter.previewCreate(a as Draft)));
   add('preview_live_expense_batch_create',z.strictObject({drafts:z.array(draft).length(2)}),'Stage exactly two incurred expenses; no provider write.',false,false,true,async(a)=>preview(await adapter.previewBatch(a.drafts)));
-  add('preview_live_expense_update',patch.extend({expenseId:id}),'Stage an exact ordinary expense correction: description, date, group, currency, full amount and all shares, category or append-only notes. No provider write. Group and currency changes require explicit amount and all shares; the owner must remain a participant.',false,false,true,async(a)=>{const {expenseId,...p}=a;return preview(await adapter.previewExisting(expenseId,'update',p));});
+  add('preview_live_expense_update',patch.extend({expenseId:id}),'Stage an exact ordinary expense correction: description, date, group, currency, full amount and all shares, category, append notes or explicitly replace/remove notes while preserving internal markers. No provider write. Group and currency changes require explicit amount and all shares; the owner must remain a participant.',false,false,true,async(a)=>{const {expenseId,...p}=a;return preview(await adapter.previewExisting(expenseId,'update',p));});
   add('preview_expense_comment',z.strictObject({expenseId:id,content:textField}),'Stage a comment on an ordinary expense. Show the exact text and target; fresh explicit current-chat approval and native confirmation required before posting.',false,false,true,async(a)=>preview(await adapter.previewComment(a.expenseId,a.content)));
   for(const kind of ['delete','restore'] as const)add('preview_live_expense_'+kind,z.strictObject({expenseId:id}),'Stage '+kind+' of an ordinary expense. No provider write.',false,false,true,async(a)=>preview(await adapter.previewExisting(a.expenseId,kind)));
   add('get_bookkeeping_plan',op,'Read exact staged plan and expiry. Do not execute without fresh explicit current-chat approval. Eligibility advisory only.',true,false,false,a=>chat.getBookkeepingPlan(a.operationId,host));
