@@ -30,13 +30,15 @@ const shares=z.array(share).min(1).max(100);
 const desc=z.string().min(1).max(255);
 const draft=z.strictObject({sourceRef:z.string().min(1).max(256),description:desc,amount,currency,date,groupId:group,shares});
 const stagedDraft=draft.extend({notes:z.literal('').optional()});
-const snapshot=z.strictObject({id,description:desc,amount,currency,date,groupId:group,shares,deleted:z.boolean(),updatedAt:date,payment:z.literal(false)});
-const patch=z.strictObject({description:desc.optional(),amount:amount.optional(),shares:shares.optional()});
+const snapshot=z.strictObject({id,description:desc,amount,currency,date,groupId:group,shares,deleted:z.boolean(),updatedAt:date,payment:z.literal(false),categoryId:id.nullable().optional(),notes:z.string().max(2000).optional()});
+const textField=z.string().min(1).max(1000);
+const patch=z.strictObject({description:desc.optional(),amount:amount.optional(),shares:shares.optional(),categoryId:id.optional(),appendNote:textField.optional()});
 const plan=z.union([
   z.strictObject({version:z.literal(1),kind:z.literal('create'),draft:stagedDraft}),
   z.strictObject({version:z.literal(1),kind:z.literal('batch'),drafts:z.array(stagedDraft).length(2)}),
   z.strictObject({version:z.literal(1),kind:z.literal('update'),before:snapshot,after:snapshot,patch}),
-  z.strictObject({version:z.literal(1),kind:z.enum(['delete','restore']),before:snapshot,after:snapshot})
+  z.strictObject({version:z.literal(1),kind:z.enum(['delete','restore']),before:snapshot,after:snapshot}),
+  z.strictObject({version:z.literal(1),kind:z.literal('comment'),before:snapshot,after:snapshot,content:textField})
 ]);
 const op=z.strictObject({operationId:uuid});
 const paging={offset:z.number().int().min(0).max(500).optional(),limit:z.number().int().min(1).max(20).optional()};
@@ -46,7 +48,7 @@ const probe=z.strictObject({code:z.string().regex(/^\d{6}$/)});
 const noArgs=z.strictObject({});
 type Tool={description:string;inputSchema:ReturnType<typeof z.toJSONSchema>;annotations:{readOnlyHint:boolean;destructiveHint:boolean;openWorldHint:boolean};invoke(args:unknown):Promise<unknown>};
 function bounds(a:string,b:string){const lo=Date.parse(a),hi=Date.parse(b);if(!Number.isFinite(lo)||!Number.isFinite(hi)||lo>hi||hi-lo>31*86400000)throw Error('Invalid date window');return {lo,hi};}
-function summary(e:Expense,details=false){return {id:e.id,groupId:e.groupId,amount:e.amount,currency:e.currency,date:e.date,deleted:e.deleted,payment:e.payment,...(details?{...expenseAudit(e),category:e.category??null,notes:visibleExpenseNotes(e.notes).slice(0,4000),description:e.description,participants:e.shares.map(s=>({id:s.userId,paid:s.paid,owed:s.owed}))}:{})};}
+function summary(e:Expense,details=false){return {id:e.id,groupId:e.groupId,amount:e.amount,currency:e.currency,date:e.date,deleted:e.deleted,payment:e.payment,...(details?{...expenseAudit(e),category:e.category??null,notes:e.notesAvailable===false?null:visibleExpenseNotes(e.notes).slice(0,4000),notesTruncated:e.notesAvailable===false?false:visibleExpenseNotes(e.notes).length>4000,description:e.description,participants:e.shares.map(s=>({id:s.userId,paid:s.paid,owed:s.owed}))}:{})};}
 function preview(p:{id:string;expires:number;plan:unknown}){return {operationId:p.id,expiresAt:new Date(p.expires).toISOString(),plan:p.plan,approval:'Review the exact plan and obtain fresh explicit current-chat approval before execute_bookkeeping.'};}
 export async function migrateSite(b:SiteBindings){
   // Trusted deployment/setup function, not an MCP tool.
@@ -152,7 +154,8 @@ export function createSiteTools(b:SiteBindings):Readonly<Record<string,Tool>>{
   add('search_expenses',searchQuery,'Search up to three provider pages; matching results are not proof of uniqueness. Set includeDetails for creator/editor metadata and shares.',true,false,true,a=>scan(a,3));
   add('preview_live_expense_create',draft,'Stage incurred expense using original source reference. No provider write; fresh approval required.',false,false,true,async(a)=>preview(await adapter.previewCreate(a as Draft)));
   add('preview_live_expense_batch_create',z.strictObject({drafts:z.array(draft).length(2)}),'Stage exactly two incurred expenses; no provider write.',false,false,true,async(a)=>preview(await adapter.previewBatch(a.drafts)));
-  add('preview_live_expense_update',patch.extend({expenseId:id}),'Stage description or amount and exact shares correction. No provider write.',false,false,true,async(a)=>{const {expenseId,...p}=a;return preview(await adapter.previewExisting(expenseId,'update',p));});
+  add('preview_live_expense_update',patch.extend({expenseId:id}),'Stage description, full amount and exact shares, selectable category or append-only notes. No provider write.',false,false,true,async(a)=>{const {expenseId,...p}=a;return preview(await adapter.previewExisting(expenseId,'update',p));});
+  add('preview_expense_comment',z.strictObject({expenseId:id,content:textField}),'Stage a comment on an ordinary expense. Show the exact text and target; fresh explicit current-chat approval and native confirmation required before posting.',false,false,true,async(a)=>preview(await adapter.previewComment(a.expenseId,a.content)));
   for(const kind of ['delete','restore'] as const)add('preview_live_expense_'+kind,z.strictObject({expenseId:id}),'Stage '+kind+' of an ordinary expense. No provider write.',false,false,true,async(a)=>preview(await adapter.previewExisting(a.expenseId,kind)));
   add('get_bookkeeping_plan',op,'Read exact staged plan and expiry. Do not execute without fresh explicit current-chat approval. Eligibility advisory only.',true,false,false,a=>chat.getBookkeepingPlan(a.operationId,host));
   add('get_bookkeeping_status',op,'Read existing journal status and persisted verified receipts. Never retry unknown.',true,false,false,async(a)=>{
