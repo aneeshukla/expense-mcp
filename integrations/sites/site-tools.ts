@@ -28,8 +28,8 @@ const currency=z.string().regex(/^[A-Z]{3}$/);
 const share=z.strictObject({userId:id,paid:amount,owed:amount});
 const shares=z.array(share).min(1).max(100);
 const desc=z.string().min(1).max(255);
-const draft=z.strictObject({sourceRef:z.string().min(1).max(256),description:desc,amount,currency,date,groupId:group,shares});
-const stagedDraft=draft.extend({notes:z.literal('').optional()});
+const draft=z.strictObject({sourceRef:z.string().min(1).max(256),description:desc,amount,currency,date,groupId:group,shares,categoryId:id.optional(),notes:z.string().max(1000).optional()});
+const stagedDraft=draft;
 const snapshot=z.strictObject({id,description:desc,amount,currency,date,groupId:group,shares,deleted:z.boolean(),updatedAt:date,payment:z.literal(false),categoryId:id.nullable().optional(),notes:z.string().max(2000).optional()});
 const textField=z.string().min(1).max(1000);
 const patch=z.strictObject({description:desc.optional(),amount:amount.optional(),shares:shares.optional(),categoryId:id.optional(),appendNote:textField.optional()});
@@ -152,7 +152,7 @@ export function createSiteTools(b:SiteBindings):Readonly<Record<string,Tool>>{
   }
   add('list_expenses',expenseQuery,'Read bounded expense page, date range at most 31 days. Set includeDetails for creator/editor metadata and shares. Follow nextOffset; partial coverage is not absence.',true,false,true,a=>scan(a,1));
   add('search_expenses',searchQuery,'Search up to three provider pages; matching results are not proof of uniqueness. Set includeDetails for creator/editor metadata and shares.',true,false,true,a=>scan(a,3));
-  add('preview_live_expense_create',draft,'Stage incurred expense using original source reference. No provider write; fresh approval required.',false,false,true,async(a)=>preview(await adapter.previewCreate(a as Draft)));
+  add('preview_live_expense_create',draft,'Stage incurred expense using original source reference, optional category and note. No provider write; fresh approval required.',false,false,true,async(a)=>preview(await adapter.previewCreate(a as Draft)));
   add('preview_live_expense_batch_create',z.strictObject({drafts:z.array(draft).length(2)}),'Stage exactly two incurred expenses; no provider write.',false,false,true,async(a)=>preview(await adapter.previewBatch(a.drafts)));
   add('preview_live_expense_update',patch.extend({expenseId:id}),'Stage description, full amount and exact shares, selectable category or append-only notes. No provider write.',false,false,true,async(a)=>{const {expenseId,...p}=a;return preview(await adapter.previewExisting(expenseId,'update',p));});
   add('preview_expense_comment',z.strictObject({expenseId:id,content:textField}),'Stage a comment on an ordinary expense. Show the exact text and target; fresh explicit current-chat approval and native confirmation required before posting.',false,false,true,async(a)=>preview(await adapter.previewComment(a.expenseId,a.content)));
