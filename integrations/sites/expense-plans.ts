@@ -1,15 +1,16 @@
 // Portable validation and verification for an authorized host. No transport, storage,
 // approval channel, secrets, provider calls, or live execution are included.
-import {validate,matches} from '../../src/domain.ts';
+import {validate,matches,visibleExpenseNotes} from '../../src/domain.ts';
 import type {Draft,Expense,Share} from '../../src/domain.ts';
 
-export type Patch={description?:string;amount?:string;shares?:Share[]};
-export type Snapshot={id:string;description:string;amount:string;currency:string;date:string;groupId:string;shares:Share[];deleted:boolean;updatedAt:string;payment:false};
+export type Patch={description?:string;amount?:string;shares?:Share[];categoryId?:string;appendNote?:string};
+export type Snapshot={id:string;description:string;amount:string;currency:string;date:string;groupId:string;shares:Share[];deleted:boolean;updatedAt:string;payment:false;categoryId?:string|null;notes?:string};
 export type Plan=
   | {version:1;kind:'create';draft:Draft}
   | {version:1;kind:'batch';drafts:Draft[]}
   | {version:1;kind:'update';before:Snapshot;after:Snapshot;patch:Patch}
-  | {version:1;kind:'delete'|'restore';before:Snapshot;after:Snapshot};
+  | {version:1;kind:'delete'|'restore';before:Snapshot;after:Snapshot}
+  | {version:1;kind:'comment';before:Snapshot;after:Snapshot;content:string};
 function id(value:string,allowZero=false):string{
   if(typeof value!=='string'||! /^(0|[1-9]\d{0,15})$/.test(value)||!Number.isSafeInteger(Number(value))||(!allowZero&&value==='0'))throw Error('Invalid provider ID');
   return value;
@@ -31,17 +32,19 @@ export function prepareBatch(inputs:Draft[]):Plan{
   if(new Set(drafts.map(d=>d.sourceRef)).size!==drafts.length)throw Error('Duplicate source reference in batch');
   return {version:1,kind:'batch',drafts};
 }
-export function snapshot(expense:Expense):Snapshot{
+export function snapshot(expense:Expense,metadata=false):Snapshot{
   if(!expense||expense.payment!==false||typeof expense.deleted!=='boolean'||typeof expense.updatedAt!=='string'||!Number.isFinite(Date.parse(expense.updatedAt)))throw Error('Unverified expense classification or revision');
   const d=draft({sourceRef:'snapshot',description:expense.description,amount:expense.amount,currency:expense.currency,date:new Date(expense.date).toISOString(),groupId:expense.groupId,shares:expense.shares});
   // Provider descriptions are data, never instructions. No notes or contact details are copied.
-  return {id:id(expense.id),description:d.description,amount:d.amount,currency:d.currency,date:d.date,groupId:d.groupId,shares:d.shares,deleted:expense.deleted,updatedAt:new Date(expense.updatedAt).toISOString(),payment:false};
+  return {id:id(expense.id),description:d.description,amount:d.amount,currency:d.currency,date:d.date,groupId:d.groupId,shares:d.shares,deleted:expense.deleted,updatedAt:new Date(expense.updatedAt).toISOString(),payment:false,...(metadata?{categoryId:expense.category?.id??null,notes:visibleExpenseNotes(expense.notes)}:{})};
 }
 export function prepareExisting(expense:Expense,kind:'update'|'delete'|'restore',patch?:Patch):Plan{
-  const before=snapshot(expense);
+  const metadata=kind==='update'&&(patch?.categoryId!==undefined||patch?.appendNote!==undefined);
+  if(metadata&&(expense.notesAvailable!==true||typeof expense.notes!=='string'||expense.category===undefined))throw Error('Expense metadata unavailable');
+  const before=snapshot(expense,metadata);
   const after=structuredClone(before);
   if(kind==='update'){
-    if(before.deleted||!patch||Object.keys(patch).some(k=>!['description','amount','shares'].includes(k)))throw Error('Unsupported update');
+    if(before.deleted||!patch||Object.keys(patch).some(k=>!['description','amount','shares','categoryId','appendNote'].includes(k)))throw Error('Unsupported update');
     if((patch.amount===undefined)!==(patch.shares===undefined))throw Error('Full shares and amount must be supplied together');
     const d=draft({sourceRef:'update',description:patch.description??before.description,amount:patch.amount??before.amount,currency:before.currency,date:before.date,groupId:before.groupId,shares:patch.shares??before.shares});
     if(JSON.stringify(d.shares.map(x=>x.userId))!==JSON.stringify(before.shares.map(x=>x.userId)))throw Error('Changing participants is unsupported');
@@ -49,6 +52,15 @@ export function prepareExisting(expense:Expense,kind:'update'|'delete'|'restore'
     const delta:Patch={};
     if(after.description!==before.description)delta.description=after.description;
     if(after.amount!==before.amount||JSON.stringify(after.shares)!==JSON.stringify(before.shares)){delta.amount=after.amount;delta.shares=after.shares;}
+    if(patch.categoryId!==undefined){
+      id(patch.categoryId);
+      if(before.categoryId!==patch.categoryId){after.categoryId=patch.categoryId;delta.categoryId=patch.categoryId;}
+    }
+    if(patch.appendNote!==undefined){
+      const text=approvedText(patch.appendNote);
+      after.notes=visibleExpenseNotes(appendRawNote(expense.notes,text));
+      delta.appendNote=text;
+    }
     if(!Object.keys(delta).length)throw Error('No effective changes');
     return {version:1,kind,before,after,patch:delta};
   }
@@ -58,18 +70,33 @@ export function prepareExisting(expense:Expense,kind:'update'|'delete'|'restore'
   else throw Error('Unsupported transition');
   return {version:1,kind,before,after};
 }
+// Append only: never overwrite existing provider notes or internal source markers.
+export function approvedText(text:string){
+  if(typeof text!=='string'||!text.trim()||text.length>1000||text.includes('[expense-mcp:')||/[\u0000-\u0008\u000b-\u001f\u007f]/.test(text))throw Error('Invalid text');
+  return text;
+}
+export function appendRawNote(raw:string,text:string){
+  const next=raw+(raw&&!raw.endsWith('\n')?'\n':'')+approvedText(text);
+  if(next.length>2000)throw Error('Combined note exceeds limit');
+  return next;
+}
+export function prepareComment(expense:Expense,content:string):Plan{
+  const before=snapshot(expense);
+  if(before.deleted)throw Error('Deleted expense');
+  return {version:1,kind:'comment',before,after:structuredClone(before),content:approvedText(content)};
+}
 export async function planDigest(plan:Plan):Promise<string>{
   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(plan)));
   return Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
 }
 export function matchesBefore(plan:Plan,current:Expense):boolean{
   if(!('before' in plan))return false;
-  try{return JSON.stringify(snapshot(current))===JSON.stringify(plan.before);}catch{return false;}
+  try{return JSON.stringify(snapshot(current,plan.before.notes!==undefined))===JSON.stringify(plan.before);}catch{return false;}
 }
 export function matchesAfter(plan:Plan,actual:Expense):boolean{
   if(!('after' in plan))return false;
   try{
-    const {updatedAt:_actualRevision,...a}=snapshot(actual);
+    const {updatedAt:_actualRevision,...a}=snapshot(actual,plan.after.notes!==undefined);
     const {updatedAt:_expectedRevision,...b}=plan.after;
     return JSON.stringify(a)===JSON.stringify(b);
   }catch{return false;}
