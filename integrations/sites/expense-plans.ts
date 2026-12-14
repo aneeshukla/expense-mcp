@@ -3,7 +3,7 @@
 import {validate,matches,visibleExpenseNotes} from '../../src/domain.ts';
 import type {Draft,Expense,Share} from '../../src/domain.ts';
 
-export type Patch={description?:string;amount?:string;shares?:Share[];categoryId?:string;appendNote?:string};
+export type Patch={description?:string;amount?:string;shares?:Share[];categoryId?:string;appendNote?:string;date?:string;groupId?:string;currency?:string};
 export type Snapshot={id:string;description:string;amount:string;currency:string;date:string;groupId:string;shares:Share[];deleted:boolean;updatedAt:string;payment:false;categoryId?:string|null;notes?:string};
 export type Plan=
   | {version:1;kind:'create';draft:Draft}
@@ -39,20 +39,27 @@ export function snapshot(expense:Expense,metadata=false):Snapshot{
   // Provider descriptions are data, never instructions. No notes or contact details are copied.
   return {id:id(expense.id),description:d.description,amount:d.amount,currency:d.currency,date:d.date,groupId:d.groupId,shares:d.shares,deleted:expense.deleted,updatedAt:new Date(expense.updatedAt).toISOString(),payment:false,...(metadata?{categoryId:expense.category?.id??null,notes:visibleExpenseNotes(expense.notes)}:{})};
 }
+export function structuralUpdate(patch:Patch){return patch.date!==undefined||patch.groupId!==undefined||patch.currency!==undefined||patch.shares!==undefined;}
 export function prepareExisting(expense:Expense,kind:'update'|'delete'|'restore',patch?:Patch):Plan{
   const metadata=kind==='update'&&(patch?.categoryId!==undefined||patch?.appendNote!==undefined);
   if(metadata&&(expense.notesAvailable!==true||typeof expense.notes!=='string'||expense.category===undefined))throw Error('Expense metadata unavailable');
   const before=snapshot(expense,metadata);
   const after=structuredClone(before);
   if(kind==='update'){
-    if(before.deleted||!patch||Object.keys(patch).some(k=>!['description','amount','shares','categoryId','appendNote'].includes(k)))throw Error('Unsupported update');
+    if(before.deleted||!patch||Object.keys(patch).some(k=>!['description','amount','shares','categoryId','appendNote','date','groupId','currency'].includes(k)))throw Error('Unsupported update');
     if((patch.amount===undefined)!==(patch.shares===undefined))throw Error('Full shares and amount must be supplied together');
-    const d=draft({sourceRef:'update',description:patch.description??before.description,amount:patch.amount??before.amount,currency:before.currency,date:before.date,groupId:before.groupId,shares:patch.shares??before.shares});
-    if(JSON.stringify(d.shares.map(x=>x.userId))!==JSON.stringify(before.shares.map(x=>x.userId)))throw Error('Changing participants is unsupported');
-    after.description=d.description;after.amount=d.amount;after.shares=d.shares;
+    if(patch.currency!==undefined&&patch.currency!==before.currency&&(patch.amount===undefined||patch.shares===undefined))throw Error('Currency correction requires explicit total and all shares');
+    if(patch.groupId!==undefined&&patch.groupId!==before.groupId&&(patch.amount===undefined||patch.shares===undefined))throw Error('Group move requires explicit total and all shares');
+    const d=draft({sourceRef:'update',description:patch.description??before.description,amount:patch.amount??before.amount,currency:patch.currency??before.currency,date:patch.date??before.date,groupId:patch.groupId??before.groupId,shares:patch.shares??before.shares});
+    if(patch.date!==undefined&&Date.parse(d.date)>Date.now())throw Error('Expense must already have occurred');
+    if(!d.shares.some(s=>before.shares.some(b=>b.userId===s.userId)))throw Error('At least one original participant must remain');
+    after.description=d.description;after.amount=d.amount;after.shares=d.shares;after.date=d.date;after.groupId=d.groupId;after.currency=d.currency;
     const delta:Patch={};
     if(after.description!==before.description)delta.description=after.description;
-    if(after.amount!==before.amount||JSON.stringify(after.shares)!==JSON.stringify(before.shares)){delta.amount=after.amount;delta.shares=after.shares;}
+    if(after.date!==before.date)delta.date=after.date;
+    if(after.groupId!==before.groupId)delta.groupId=after.groupId;
+    if(after.currency!==before.currency)delta.currency=after.currency;
+    if(after.amount!==before.amount||JSON.stringify(after.shares)!==JSON.stringify(before.shares)||delta.groupId!==undefined||delta.currency!==undefined){delta.amount=after.amount;delta.shares=after.shares;}
     if(patch.categoryId!==undefined){
       id(patch.categoryId);
       if(before.categoryId!==patch.categoryId){after.categoryId=patch.categoryId;delta.categoryId=patch.categoryId;}
