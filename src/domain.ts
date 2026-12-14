@@ -29,6 +29,7 @@ export interface ExpenseProvider {
   listCategories?():Promise<{id:string;name:string;subcategories:(ExpenseCategory|null)[]}[]>;
   expenseComments?(id:string):Promise<ExpenseComment[]>;
   createComment?(expenseId:string,content:string):Promise<string>;
+  deleteComment?(expenseId:string,commentId:string):Promise<void>;
   deleteExpense?(id:string):Promise<void>;
   restoreExpense?(id:string):Promise<void>;
   attachReceipt?(id:string,receipt:import('./local-receipt.ts').LoadedReceipt):Promise<void>;
