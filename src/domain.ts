@@ -3,6 +3,7 @@ export type Draft = { sourceRef: string; description: string; amount: string; cu
 // Optional provider-reported audit metadata, never inferred from paid shares.
 export type ExpenseActor = {id:string;name?:string};
 export type ExpenseCategory = {id:string;name:string};
+export type ExpenseComment = {id:string;expenseId:string;type:string;content:string;createdAt:string|null;deletedAt:string|null;author:ExpenseActor|null};
 export type Expense = Omit<Draft, 'sourceRef'|'notes'> & { id: string; notes: string; deleted: boolean; category?:ExpenseCategory|null; createdBy?:ExpenseActor|null; createdAt?:string|null; updatedBy?:ExpenseActor|null; updatedAt?:string; payment?:boolean; hasReceipt?:boolean };
 // Explicit allowlist for detailed expense reads. Missing metadata is unknown,
 // not a claim that the payer or the authenticated owner created the record.
@@ -22,7 +23,10 @@ export interface ExpenseProvider {
   listExpenses(query: {groupId?:string;limit?:number;offset?:number;datedAfter?:string;datedBefore?:string;updatedAfter?:string;updatedBefore?:string}): Promise<Expense[]>;
   getExpense(id: string): Promise<Expense>;
   createExpense(draft: Draft, marker: string): Promise<string>;
-  updateExpense?(id:string,patch:{description?:string;amount?:string;shares?:Share[]}):Promise<void>;
+  updateExpense?(id:string,patch:{description?:string;amount?:string;shares?:Share[];categoryId?:string;notes?:string}):Promise<void>;
+  listCategories?():Promise<{id:string;name:string;subcategories:(ExpenseCategory|null)[]}[]>;
+  expenseComments?(id:string):Promise<ExpenseComment[]>;
+  createComment?(expenseId:string,content:string):Promise<string>;
   deleteExpense?(id:string):Promise<void>;
   restoreExpense?(id:string):Promise<void>;
   attachReceipt?(id:string,receipt:import('./local-receipt.ts').LoadedReceipt):Promise<void>;
