@@ -175,6 +175,7 @@ export function renderReviewSummary(plan:Plan,names:Readonly<Record<string,strin
   if(plan.kind==='create')return entry(plan.draft,'Add expense')+draftMetadata(plan.draft);
   if(plan.kind==='batch')return plan.drafts.map((d,i)=>entry(d,'Add expense '+(i+1))+draftMetadata(d)).join('');
   if(plan.kind==='comment')return entry(plan.before,'Add comment to expense '+plan.before.id)+'<p>'+esc(plan.content)+'</p>';
+  if(plan.kind==='delete_comment')return entry(plan.before,'Delete own comment '+plan.comment.id+' from expense '+plan.before.id)+'<p>'+esc(plan.comment.content)+'</p>';
   const metadata=(s:typeof plan.before)=>s.notes===undefined?'':'<p>Category ID: '+esc(s.categoryId??'unavailable')+'</p><pre>'+esc(s.notes)+'</pre>';
   return entry(plan.before,'Before — '+(plan.before.deleted?'deleted':'active'))+metadata(plan.before)+entry(plan.after,'After — '+(plan.after.deleted?'deleted':'active'))+metadata(plan.after);
 }
