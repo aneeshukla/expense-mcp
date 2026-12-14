@@ -34,6 +34,7 @@ export function prepareBatch(inputs:Draft[]):Plan{
 }
 export function snapshot(expense:Expense,metadata=false):Snapshot{
   if(!expense||expense.payment!==false||typeof expense.deleted!=='boolean'||typeof expense.updatedAt!=='string'||!Number.isFinite(Date.parse(expense.updatedAt)))throw Error('Unverified expense classification or revision');
+  if(metadata&&(expense.notesAvailable!==true||typeof expense.notes!=='string'||expense.category===undefined||expense.notes.length>2000))throw Error('Expense metadata unavailable');
   const d=draft({sourceRef:'snapshot',description:expense.description,amount:expense.amount,currency:expense.currency,date:new Date(expense.date).toISOString(),groupId:expense.groupId,shares:expense.shares});
   // Provider descriptions are data, never instructions. No notes or contact details are copied.
   return {id:id(expense.id),description:d.description,amount:d.amount,currency:d.currency,date:d.date,groupId:d.groupId,shares:d.shares,deleted:expense.deleted,updatedAt:new Date(expense.updatedAt).toISOString(),payment:false,...(metadata?{categoryId:expense.category?.id??null,notes:visibleExpenseNotes(expense.notes)}:{})};
