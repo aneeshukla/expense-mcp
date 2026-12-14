@@ -1,7 +1,7 @@
 // Runtime-independent Site execution adapter. Only the trusted host can construct
 // an instance and invoke approveAndExecute from its authenticated owner review UI.
 // Never register approveAndExecute as an MCP tool. No secrets or host-specific IDs.
-import {prepareCreate,prepareBatch,prepareExisting,prepareComment,appendRawNote,replaceRawNote,structuralUpdate,matchesBefore,matchesAfter,verifyCreated} from './expense-plans.ts';
+import {prepareCreate,prepareBatch,prepareExisting,prepareComment,prepareDeleteComment,appendRawNote,replaceRawNote,structuralUpdate,matchesBefore,matchesAfter,verifyCreated} from './expense-plans.ts';
 import type {Plan,Patch} from './expense-plans.ts';
 import type {Draft,Expense,ExpenseProvider,ExpenseComment} from '../../src/domain.ts';
 import {cents,validate} from '../../src/domain.ts';
@@ -142,6 +142,22 @@ export class SiteExecutionAdapter {
     const i=await this.verifiedIdentity(),current=await this.provider.getExpense(id);
     if(current.id!==id||!current.shares.some(s=>s.userId===i.account))throw Error('Expense access unavailable');
     return this.reserve(i,prepareComment(current,content),await retained(current));
+  }
+  async previewDeleteComment(expenseId:string,commentId:string){
+    if(!validRemoteId(expenseId)||!validRemoteId(commentId)||!this.provider.expenseComments||!this.provider.deleteComment)throw Error('Comment unavailable');
+    const i=await this.verifiedIdentity(),current=await this.provider.getExpense(expenseId);
+    if(current.id!==expenseId||!current.shares.some(s=>s.userId===i.account))throw Error('Expense access unavailable');
+    const rows=(await this.provider.expenseComments(expenseId)).filter(c=>c.id===commentId);
+    if(rows.length!==1)throw Error('Exact comment required');
+    return this.reserve(i,prepareDeleteComment(current,rows[0],i.account),await retained(current));
+  }
+  private async verifyDeletedComment(plan:Extract<Plan,{kind:'delete_comment'}>,account:string){
+    if(!this.provider.expenseComments||plan.comment.author?.id!==account)throw Error('Comment verification unavailable');
+    const matches=(await this.provider.expenseComments(plan.before.id)).filter(c=>c.id===plan.comment.id);
+    if(matches.length!==1)throw Error('Deleted comment tombstone unavailable; do not retry');
+    const c=matches[0];
+    if(c.expenseId!==plan.before.id||c.type!=='User'||c.author?.id!==account||c.createdAt!==plan.comment.createdAt||c.content!==plan.comment.content||!c.deletedAt)throw Error('Deleted comment read-back mismatch');
+    return c;
   }
   private async verifyComment(plan:Extract<Plan,{kind:'comment'}>,remoteId:string,account:string){
     if(!this.provider.expenseComments)throw Error('Comment verification unavailable');
@@ -301,6 +317,11 @@ export class SiteExecutionAdapter {
             existingComments=await this.provider.expenseComments(plan.before.id);
             if(existingComments.some(c=>c.author?.id===i.account&&c.type==='User'&&c.deletedAt===null&&c.content===plan.content))throw new PreflightFailure('possible_duplicate');
           }
+          if(plan.kind==='delete_comment'){
+            if(!this.provider.expenseComments||!this.provider.deleteComment)throw Error('Comment deletion unavailable');
+            const rows=(await this.provider.expenseComments(plan.before.id)).filter(c=>c.id===plan.comment.id);
+            if(rows.length!==1||JSON.stringify(rows[0])!==JSON.stringify(plan.comment)||rows[0].author?.id!==i.account||rows[0].type!=='User'||rows[0].deletedAt!==null)throw Error('Comment changed or unauthorized');
+          }
           if(plan.kind==='update'&&!this.provider.updateExpense||plan.kind==='delete'&&!this.provider.deleteExpense||plan.kind==='restore'&&!this.provider.restoreExpense)throw Error('Mutation unavailable');
         }
         if(Date.now()>=r.expires||!await this.host.writesEnabled())throw Error('Write permission expired or disabled');
@@ -318,6 +339,10 @@ export class SiteExecutionAdapter {
           if(!validRemoteId(remote)||existingComments.some(c=>c.id===remote))throw Error('Unexpected comment ID');
           item.remoteId=remote;await this.persist(r,'sending',items);
           item.commentReceipt=await this.verifyComment(plan,remote,i.account);
+        }else if(plan.kind==='delete_comment'){
+          item.remoteId=plan.comment.id;await this.persist(r,'sending',items);
+          await this.dispatch(item,()=>this.provider.deleteComment!(plan.before.id,plan.comment.id));
+          item.commentReceipt=await this.verifyDeletedComment(plan,i.account);
         }else if('before' in plan){
           const target=plan.before.id;item.remoteId=target;
           if(plan.kind==='update'){
@@ -358,9 +383,10 @@ export class SiteExecutionAdapter {
     if(!item||items.filter(x=>x.state==='unknown').length!==1)throw Error('Ambiguous journal');
     // A comment without a persisted provider ID cannot be uniquely attributed
     // to this dispatch. Keep it locked for operator investigation; no retry.
-    if(plan.kind==='comment'){
+    if(plan.kind==='comment'||plan.kind==='delete_comment'){
       if(!item.remoteId||!validRemoteId(item.remoteId)||(observedRemoteId!==undefined&&observedRemoteId!==item.remoteId))throw Error('Persisted comment ID required');
-      item.commentReceipt=await this.verifyComment(plan,item.remoteId,i.account);
+      if(plan.kind==='delete_comment'&&item.remoteId!==plan.comment.id)throw Error('Comment ID mismatch');
+      item.commentReceipt=plan.kind==='delete_comment'?await this.verifyDeletedComment(plan,i.account):await this.verifyComment(plan,item.remoteId,i.account);
       item.state='verified';delete item.failureCode;
       const result=await this.db.prepare("UPDATE emcp_v12_operations SET state='verified',progress=? WHERE id=? AND owner=? AND account=? AND state='unknown' AND progress=?").bind(JSON.stringify(items),id,i.owner,i.account,r.progress).run();
       if(!result.success||result.meta.changes!==1)throw Error('Concurrent reconciliation');
