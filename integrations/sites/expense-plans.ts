@@ -19,8 +19,8 @@ function draft(input:Draft):Draft{
   const d=validate(input);
   id(d.groupId,true);
   for(const share of d.shares)id(share.userId);
-  // This portable interface does not accept receipts, free-form notes or payment instructions.
-  if(d.notes)throw Error('Notes are not supported by this integration');
+  // Only bounded ordinary notes and selectable category IDs; no payment or receipt fields.
+  if(d.notes)approvedText(d.notes);
   return d;
 }
 export function prepareCreate(input:Draft):Plan{
@@ -77,7 +77,9 @@ export function approvedText(text:string){
   return text;
 }
 export function appendRawNote(raw:string,text:string){
-  const next=raw+(raw&&!raw.endsWith('\n')?'\n':'')+approvedText(text);
+  const addition=approvedText(text);
+  if(('\n'+visibleExpenseNotes(raw)+'\n').includes('\n'+addition+'\n'))throw Error('Note already present');
+  const next=raw+(raw&&!raw.endsWith('\n')?'\n':'')+addition;
   if(next.length>2000)throw Error('Combined note exceeds limit');
   return next;
 }
@@ -104,6 +106,6 @@ export function matchesAfter(plan:Plan,actual:Expense):boolean{
 }
 export function verifyCreated(d:Draft,actual:Expense,expectedId:string,marker:string):boolean{
   try{
-    return actual.payment===false&&id(expectedId)===id(actual.id)&&matches(draft(d),actual,marker);
+    return actual.payment===false&&id(expectedId)===id(actual.id)&&matches(draft(d),actual,marker)&&(!d.notes||(actual.notesAvailable===true&&actual.notes===[d.notes,marker].join('\n')));
   }catch{return false;}
 }
