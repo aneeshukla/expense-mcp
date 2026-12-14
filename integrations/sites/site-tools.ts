@@ -32,7 +32,7 @@ const draft=z.strictObject({sourceRef:z.string().min(1).max(256),description:des
 const stagedDraft=draft;
 const snapshot=z.strictObject({id,description:desc,amount,currency,date,groupId:group,shares,deleted:z.boolean(),updatedAt:date,payment:z.literal(false),categoryId:id.nullable().optional(),notes:z.string().max(2000).optional()});
 const textField=z.string().min(1).max(1000);
-const patch=z.strictObject({description:desc.optional(),amount:amount.optional(),shares:shares.optional(),categoryId:id.optional(),appendNote:textField.optional()});
+const patch=z.strictObject({description:desc.optional(),amount:amount.optional(),shares:shares.optional(),categoryId:id.optional(),appendNote:textField.optional(),date:date.optional(),groupId:group.optional(),currency:currency.optional()});
 const plan=z.union([
   z.strictObject({version:z.literal(1),kind:z.literal('create'),draft:stagedDraft}),
   z.strictObject({version:z.literal(1),kind:z.literal('batch'),drafts:z.array(stagedDraft).length(2)}),
@@ -42,7 +42,7 @@ const plan=z.union([
 ]);
 const op=z.strictObject({operationId:uuid});
 const paging={offset:z.number().int().min(0).max(500).optional(),limit:z.number().int().min(1).max(20).optional()};
-const expenseQuery=z.strictObject({groupId:group.optional(),datedAfter:date,datedBefore:date,...paging,includeDetails:z.boolean().optional()});
+const expenseQuery=z.strictObject({friendId:id.optional(),groupId:group.optional(),datedAfter:date,datedBefore:date,...paging,includeDetails:z.boolean().optional()});
 const searchQuery=expenseQuery.extend({description:z.string().min(1).max(120).optional(),currency:currency.optional(),amount:amount.optional(),categoryId:id.optional()});
 const probe=z.strictObject({code:z.string().regex(/^\d{6}$/)});
 const noArgs=z.strictObject({});
@@ -135,12 +135,12 @@ export function createSiteTools(b:SiteBindings):Readonly<Record<string,Tool>>{
     const {lo,hi}=bounds(a.datedAfter,a.datedBefore);await checkAccount();
     let offset=a.offset??0,scanned=0;const limit=a.limit??20,found:ReturnType<typeof summary>[]=[],seen=new Set<string>();
     for(let page=0;page<maxPages;page++){
-      const rows=await provider.listExpenses({groupId:a.groupId,datedAfter:a.datedAfter,datedBefore:a.datedBefore,offset,limit:20});
+      const rows=await provider.listExpenses({groupId:a.groupId,friendId:a.friendId,datedAfter:a.datedAfter,datedBefore:a.datedBefore,offset,limit:20});
       if(rows.length>20)throw Error('Invalid provider page');
       for(const e of rows){
         offset++;scanned++;if(seen.has(e.id))throw Error('Unstable provider pagination');seen.add(e.id);
         const time=Date.parse(e.date);if(!Number.isFinite(time))throw Error('Invalid provider date');
-        if(e.deleted||e.payment!==false||(a.groupId!==undefined&&e.groupId!==a.groupId)||time<lo||time>hi||
+        if(e.deleted||e.payment!==false||(a.groupId!==undefined&&e.groupId!==a.groupId)||(a.friendId!==undefined&&(!e.shares.some(s=>s.userId===a.friendId)||!e.shares.some(s=>s.userId===b.accountId)))||time<lo||time>hi||
           (a.currency&&a.currency!==e.currency)||(a.description&&!e.description.toLowerCase().includes(a.description.toLowerCase()))||
           (a.amount!==undefined&&cents(a.amount)!==cents(e.amount))||(a.categoryId!==undefined&&e.category?.id!==a.categoryId))continue;
         found.push(summary(e,a.includeDetails));
@@ -154,7 +154,7 @@ export function createSiteTools(b:SiteBindings):Readonly<Record<string,Tool>>{
   add('search_expenses',searchQuery,'Search up to three provider pages; matching results are not proof of uniqueness. Set includeDetails for creator/editor metadata and shares.',true,false,true,a=>scan(a,3));
   add('preview_live_expense_create',draft,'Stage incurred expense using original source reference, optional category and note. No provider write; fresh approval required.',false,false,true,async(a)=>preview(await adapter.previewCreate(a as Draft)));
   add('preview_live_expense_batch_create',z.strictObject({drafts:z.array(draft).length(2)}),'Stage exactly two incurred expenses; no provider write.',false,false,true,async(a)=>preview(await adapter.previewBatch(a.drafts)));
-  add('preview_live_expense_update',patch.extend({expenseId:id}),'Stage description, full amount and exact shares, selectable category or append-only notes. No provider write.',false,false,true,async(a)=>{const {expenseId,...p}=a;return preview(await adapter.previewExisting(expenseId,'update',p));});
+  add('preview_live_expense_update',patch.extend({expenseId:id}),'Stage an exact ordinary expense correction: description, date, group, currency, full amount and all shares, category or append-only notes. No provider write. Group and currency changes require explicit amount and all shares; the owner must remain a participant.',false,false,true,async(a)=>{const {expenseId,...p}=a;return preview(await adapter.previewExisting(expenseId,'update',p));});
   add('preview_expense_comment',z.strictObject({expenseId:id,content:textField}),'Stage a comment on an ordinary expense. Show the exact text and target; fresh explicit current-chat approval and native confirmation required before posting.',false,false,true,async(a)=>preview(await adapter.previewComment(a.expenseId,a.content)));
   for(const kind of ['delete','restore'] as const)add('preview_live_expense_'+kind,z.strictObject({expenseId:id}),'Stage '+kind+' of an ordinary expense. No provider write.',false,false,true,async(a)=>preview(await adapter.previewExisting(a.expenseId,kind)));
   add('get_bookkeeping_plan',op,'Read exact staged plan and expiry. Do not execute without fresh explicit current-chat approval. Eligibility advisory only.',true,false,false,a=>chat.getBookkeepingPlan(a.operationId,host));
