@@ -36,8 +36,9 @@ function entry(d:Pick<Draft,'description'|'amount'|'currency'|'date'|'groupId'|'
 }
 export function confirmationForm(plan:Plan,names:Readonly<Record<string,string>>={}):ConfirmationForm{
   let detail:string;
-  if(plan.kind==='create')detail='ADD EXPENSE\n'+entry(plan.draft,names);
-  else if(plan.kind==='batch')detail='ADD '+plan.drafts.length+' EXPENSES\n'+plan.drafts.map((d,i)=>'Expense '+(i+1)+'\n'+entry(d,names)).join('\n\n');
+  const draftMetadata=(d:Draft)=>(d.categoryId===undefined?'':'\nCategory ID: '+d.categoryId)+(d.notes?'\nNote: '+q(d.notes):'');
+  if(plan.kind==='create')detail='ADD EXPENSE\n'+entry(plan.draft,names)+draftMetadata(plan.draft);
+  else if(plan.kind==='batch')detail='ADD '+plan.drafts.length+' EXPENSES\n'+plan.drafts.map((d,i)=>'Expense '+(i+1)+'\n'+entry(d,names)+draftMetadata(d)).join('\n\n');
   else if(plan.kind==='comment')detail='ADD COMMENT TO EXPENSE '+plan.before.id+'\n'+entry(plan.before,names)+'\nComment: '+q(plan.content);
   else detail=plan.kind.toUpperCase()+' EXPENSE '+plan.before.id+'\nBefore ('+(plan.before.deleted?'deleted':'active')+'):\n'+entry(plan.before,names)+'\nAfter ('+(plan.after.deleted?'deleted':'active')+'):\n'+entry(plan.after,names);
   if(plan.kind==='update'&&plan.before.notes!==undefined)detail+='\nBefore category: '+(plan.before.categoryId??'unavailable')+'\nBefore notes: '+q(plan.before.notes)+'\nAfter category: '+(plan.after.categoryId??'unavailable')+'\nAfter notes: '+q(plan.after.notes??'');
