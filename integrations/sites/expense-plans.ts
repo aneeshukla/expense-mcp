@@ -102,6 +102,10 @@ export function replaceRawNote(raw:string,text:string){
   if(text!=='')approvedText(text);
   const lines=raw.split(/\r?\n/),markers=lines.filter(l=>/^\[expense-mcp:[0-9a-f-]{36}:\d+\]$/.test(l));
   if(lines.some(l=>l.includes('[expense-mcp:')&&!markers.includes(l)))throw Error('Unknown marker format');
+  // Order references can also be duplicate-detection evidence, including on
+  // manually created records. Refuse a replacement that would erase them.
+  const refs=(v:string)=>[...v.matchAll(/(?:^|\s)Order\s*#\s*([A-Za-z0-9._-]+)(?=\s|$)/gi)].map(m=>m[1]);
+  if(refs(raw).some(ref=>!refs(text).includes(ref)))throw Error('Order reference must be retained');
   const next=[text,...markers].filter(Boolean).join('\n');
   if(next.length>2000)throw Error('Combined note exceeds limit');
   return next;
