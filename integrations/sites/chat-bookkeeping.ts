@@ -171,8 +171,9 @@ export function renderReviewSummary(plan:Plan,names:Readonly<Record<string,strin
     const rows=d.shares.map(s=>'<tr><td>'+esc(label(s.userId))+'</td><td>'+esc(s.paid)+'</td><td>'+esc(s.owed)+'</td></tr>').join('');
     return '<section><h3>'+esc(heading)+'</h3><p><strong>'+esc(d.description)+'</strong> — '+esc(d.currency)+' '+esc(d.amount)+'</p><p>'+esc(d.date)+' · '+esc(d.groupId==='0'?'No group':(Object.hasOwn(names,'group:'+d.groupId)?names['group:'+d.groupId]:'Group '+d.groupId))+'</p><table><thead><tr><th scope="col">Participant</th><th scope="col">Paid</th><th scope="col">Share</th></tr></thead><tbody>'+rows+'</tbody></table></section>';
   };
-  if(plan.kind==='create')return entry(plan.draft,'Add expense');
-  if(plan.kind==='batch')return plan.drafts.map((d,i)=>entry(d,'Add expense '+(i+1))).join('');
+  const draftMetadata=(d:Draft)=>(d.categoryId===undefined?'':'<p>Category ID: '+esc(d.categoryId)+'</p>')+(d.notes?'<pre>'+esc(d.notes)+'</pre>':'');
+  if(plan.kind==='create')return entry(plan.draft,'Add expense')+draftMetadata(plan.draft);
+  if(plan.kind==='batch')return plan.drafts.map((d,i)=>entry(d,'Add expense '+(i+1))+draftMetadata(d)).join('');
   if(plan.kind==='comment')return entry(plan.before,'Add comment to expense '+plan.before.id)+'<p>'+esc(plan.content)+'</p>';
   const metadata=(s:typeof plan.before)=>s.notes===undefined?'':'<p>Category ID: '+esc(s.categoryId??'unavailable')+'</p><pre>'+esc(s.notes)+'</pre>';
   return entry(plan.before,'Before — '+(plan.before.deleted?'deleted':'active'))+metadata(plan.before)+entry(plan.after,'After — '+(plan.after.deleted?'deleted':'active'))+metadata(plan.after);
