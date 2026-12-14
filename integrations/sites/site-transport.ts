@@ -17,7 +17,7 @@ export function quotaFetch(db:Database,account:string,request:typeof fetch=fetch
     const method=(init?.method??'GET').toUpperCase();
     // This transport is exclusively for the official provider adapter. No
     // externally supplied URLs, redirects, payments or attachment upload.
-    const allowedGet=/^\/api\/v3\.0\/(get_current_user|get_groups|get_friends|get_expenses|get_expense\/[1-9]\d*)$/;
+    const allowedGet=/^\/api\/v3\.0\/(get_current_user|get_groups|get_friends|get_notifications|get_categories|get_comments|get_friend\/[1-9]\d*|get_group\/[1-9]\d*|get_expenses|get_expense\/[1-9]\d*)$/;
     const allowedPost=/^\/api\/v3\.0\/(create_expense|(?:update_expense|delete_expense|undelete_expense)\/[1-9]\d*)$/;
     if(url.origin!=='https://secure.splitwise.com'||url.username||url.password||url.hash||
       !(method==='GET'&&allowedGet.test(url.pathname)||method==='POST'&&allowedPost.test(url.pathname)))throw Error('Provider endpoint unavailable');
