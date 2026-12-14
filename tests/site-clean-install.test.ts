@@ -27,14 +27,33 @@ class TestDatabase implements Database {
 const json=(v:unknown,status=200)=>new Response(JSON.stringify(v),{status,headers:{'Content-Type':'application/json'}});
 const draft={sourceRef:'gmail:fictional-message-1',description:'Fictional lunch',amount:'12.34',currency:'USD',date:'2025-01-01T12:00:00.000Z',groupId:'0',shares:[{userId:'1',paid:'12.34',owed:'6.17'},{userId:'2',paid:'0.00',owed:'6.17'}]};
 async function setup(){
-  const db=new TestDatabase(),rows:Record<string,unknown>[]=[];
-  const state={owner:'fixture-owner',account:'1',connection:'fixture-connection',readsEnabled:false,writesEnabled:false,delegationEnabled:false,askBeforeWritesVerified:false,requests:0,posts:0,loseResponse:false,remoteAccount:'1'};
+  const db=new TestDatabase(),rows:Record<string,unknown>[]=[],comments:Record<string,unknown>[]=[];
+  const state={owner:'fixture-owner',account:'1',connection:'fixture-connection',readsEnabled:false,writesEnabled:false,delegationEnabled:false,askBeforeWritesVerified:false,requests:0,posts:0,loseResponse:false,remoteAccount:'1',commentPosts:0,updatePosts:0,loseCommentResponse:false,failCommentRead:false};
   const request:typeof fetch=async(input,init)=>{
     const url=new URL(String(input));state.requests++;
     const endpoint=url.pathname.split('/').slice(3).join('/');
     if(endpoint==='get_current_user')return json({user:{id:state.remoteAccount}});
-    if(endpoint==='get_friends')return json({friends:[{id:2,first_name:'Fictional',last_name:'Friend'}]});
+    if(endpoint==='get_friends'||endpoint==='get_friend/2'){const friend={id:2,first_name:'Fictional',last_name:'Friend',email:'private@example.invalid',balance:[{currency_code:'USD',amount:'-4.00'},{currency_code:'EUR',amount:'2.00'}],groups:[{group_id:5,balance:[{currency_code:'USD',amount:'-4.00'}]}]};return json(endpoint==='get_friends'?{friends:[friend]}:{friend});}
     if(endpoint==='get_groups')return json({groups:[]});
+    if(endpoint==='get_group/5')return json({group:{id:5,name:'Fictional group',simplify_by_default:true,members:[{id:1,first_name:'Fixture',balance:[{currency_code:'USD',amount:'-4.00'}]},{id:2,first_name:'Friend',balance:[{currency_code:'USD',amount:'4.00'}]}],original_debts:[{from:1,to:2,currency_code:'USD',amount:'4.00'}],simplified_debts:[{from:1,to:2,currency_code:'USD',amount:'4.00'}]}});
+    if(endpoint==='get_categories')return json({categories:[{id:10,name:'Travel',icon:'private-url',subcategories:[{id:11,name:'Bus'},{id:12,name:'Train'}]}]});
+    if(endpoint==='get_notifications')return json({notifications:[{id:50,type:1,created_at:new Date().toISOString(),created_by:2,source:{type:'Expense',id:201,url:'private-url'},content:'<strong>Fixture</strong> edited<br>an expense',image_url:'private-url'}]});
+    if(endpoint==='get_comments'){
+      if(state.failCommentRead&&state.commentPosts>0)throw Error('fictional comment read failure');
+      return json({comments:comments.filter(x=>String(x.relation_id)===url.searchParams.get('expense_id'))});
+    }
+    if(endpoint==='create_comment'){
+      state.commentPosts++;const p=JSON.parse(String(init?.body));
+      const comment={id:300+state.commentPosts,relation_id:p.expense_id,relation_type:'ExpenseComment',comment_type:'User',content:p.content,created_at:new Date().toISOString(),deleted_at:null,user:{id:1,first_name:'Fixture',email:'private@example.invalid'}};
+      comments.push(comment);if(state.loseCommentResponse)throw Error('fictional lost response');return json({comment});
+    }
+    if(endpoint.startsWith('update_expense/')){
+      state.updatePosts++;const e=rows.find(r=>String(r.id)===endpoint.split('/')[1]);if(!e)throw Error('fixture expense missing');
+      const p=JSON.parse(String(init?.body));
+      if(p.details!==undefined)e.details=p.details;
+      if(p.category_id!==undefined)e.category={id:p.category_id,name:p.category_id===11?'Bus':'Train'};
+      e.updated_at=new Date().toISOString();return json({expenses:[e]});
+    }
     if(endpoint==='get_expenses')return json({expenses:rows.slice(Number(url.searchParams.get('offset')??0),Number(url.searchParams.get('offset')??0)+Number(url.searchParams.get('limit')??20))});
     if(endpoint.startsWith('get_expense/'))return json({expense:rows.find(r=>String(r.id)===endpoint.split('/')[1])});
     if(endpoint==='create_expense'){
@@ -49,7 +68,7 @@ async function setup(){
   const tools=createSiteTools(b);
   const call=async(name:string,args:unknown={})=>await tools[name].invoke(args) as any;
   const enable=()=>{state.readsEnabled=true;state.writesEnabled=true;state.delegationEnabled=true;state.askBeforeWritesVerified=true;};
-  return {db,state,b,tools,call,enable,rows};
+  return {db,state,b,tools,call,enable,rows,comments};
 }
 test('v20 fresh install defaults controlled by trusted owner; no provider dispatch until enabled',async()=>{
   const f=await setup();try{
@@ -153,5 +172,87 @@ test('expense audit metadata is independent of payer and minimized on detailed g
     const unknown=await f.call('get_expense',{id:'201',includeDetails:true});
     assert.equal(unknown.createdBy,null);assert.equal(unknown.createdAt,null);assert.equal(unknown.updatedBy,null);
     assert.equal(f.state.posts,0);
+  }finally{f.db.sqlite.close();}
+});
+
+function addMetadataFixture(f:Awaited<ReturnType<typeof setup>>){
+  const marker='[expense-mcp:00000000-0000-4000-8000-000000000001:0]';
+  f.rows.push({id:201,cost:'12.34',description:'Fictional trip',date:'2025-01-01T12:00:00Z',currency_code:'USD',group_id:0,details:'Original note\n'+marker,deleted_at:null,payment:false,receipt:null,updated_at:'2025-01-02T10:00:00Z',category:{id:12,name:'Train'},users:[{user_id:1,paid_share:'12.34',owed_share:'6.17'},{user_id:2,paid_share:'0.00',owed_share:'6.17'}]});
+  f.comments.push({id:250,relation_id:201,relation_type:'ExpenseComment',comment_type:'System',content:'Fixture changed amount',created_at:'2025-01-02T10:00:00Z',deleted_at:null,user:{id:2,first_name:'Fixture',email:'private@example.invalid'}});
+  return marker;
+}
+test('v22 balance, activity, category, notes and history reads stay bounded and minimized',async()=>{
+  const f=await setup();try{
+    addMetadataFixture(f);f.enable();
+    const friends=await f.call('get_friend_balances',{friendId:'2'});
+    assert.deepEqual(friends.items[0].balances,[{currency:'USD',amount:'-4.00'},{currency:'EUR',amount:'2.00'}]);
+    assert.equal(friends.items[0].groups[0].groupId,'5');assert.ok(!JSON.stringify(friends).includes('example.invalid'));
+    const group=await f.call('get_group_balances',{groupId:'5'});assert.equal(group.members[0].balances[0].amount,'-4.00');assert.deepEqual(group.simplifiedDebts,[{from:'1',to:'2',currency:'USD',amount:'4.00'}]);
+    const activity=await f.call('get_recent_activity',{updatedAfter:new Date(Date.now()-3600000).toISOString()});
+    assert.equal(activity.items[0].event,'expense_updated');assert.equal(activity.items[0].content,'Fixture edited\nan expense');assert.equal(activity.complete,false);assert.ok(!JSON.stringify(activity).includes('private-url'));
+    const categories=await f.call('list_categories');assert.deepEqual(categories.categories[0].subcategories,[{id:'11',name:'Bus'},{id:'12',name:'Train'}]);
+    const expense=await f.call('get_expense',{id:'201',includeDetails:true});assert.equal(expense.notes,'Original note');assert.equal(expense.category.id,'12');assert.ok(!JSON.stringify(expense).includes('[expense-mcp:'));
+    const search=await f.call('search_expenses',{datedAfter:'2025-01-01T00:00:00Z',datedBefore:'2025-01-02T00:00:00Z',categoryId:'12',includeDetails:true});assert.equal(search.expenses.length,1);
+    const history=await f.call('get_expense_history',{expenseId:'201'});assert.equal(history.items[0].type,'System');assert.ok(!JSON.stringify(history).includes('example.invalid'));
+    assert.equal(f.state.posts+f.state.commentPosts+f.state.updatePosts,0);
+    f.state.owner='wrong';assert.ok((await f.call('get_friend_balances',{})).error);
+  }finally{f.db.sqlite.close();}
+});
+test('v22 metadata updates require exact plan and preserve original note and marker',async()=>{
+  const f=await setup();try{
+    const marker=addMetadataFixture(f);f.enable();
+    assert.ok((await f.call('preview_live_expense_update',{expenseId:'201',categoryId:'10'})).error);
+    const p=await f.call('preview_live_expense_update',{expenseId:'201',categoryId:'11',appendNote:'Fictional breakdown'});
+    assert.ok(p.operationId);assert.equal(p.plan.after.notes,'Original note\nFictional breakdown');assert.equal(p.plan.after.categoryId,'11');assert.ok(!JSON.stringify(p.plan).includes(marker));
+    const changed=structuredClone(p.plan);changed.patch.appendNote='changed';
+    assert.ok((await f.call('execute_bookkeeping',{operationId:p.operationId,expectedPlan:changed})).error);
+    assert.equal(f.state.updatePosts,0);
+    const result=await f.call('execute_bookkeeping',{operationId:p.operationId,expectedPlan:p.plan});
+    assert.equal(result.verified,true);assert.equal(f.state.updatePosts,1);
+    assert.equal(f.rows[0].details,'Original note\n'+marker+'\nFictional breakdown');assert.equal((f.rows[0].category as any).id,11);
+    assert.ok((await f.call('execute_bookkeeping',{operationId:p.operationId,expectedPlan:p.plan})).error);assert.equal(f.state.updatePosts,1);
+    assert.ok((await f.call('preview_live_expense_update',{expenseId:'201',appendNote:marker})).error);
+  }finally{f.db.sqlite.close();}
+});
+test('v22 comments are staged, confirmed, read back by exact ID and never replayed',async()=>{
+  const f=await setup();try{
+    addMetadataFixture(f);f.enable();
+    const p=await f.call('preview_expense_comment',{expenseId:'201',content:'Fictional receipt explanation'});
+    assert.ok(p.operationId);assert.equal(f.state.commentPosts,0);
+    f.state.askBeforeWritesVerified=false;
+    assert.ok((await f.call('execute_bookkeeping',{operationId:p.operationId,expectedPlan:p.plan})).error);
+    f.state.askBeforeWritesVerified=true;
+    const result=await f.call('execute_bookkeeping',{operationId:p.operationId,expectedPlan:p.plan});
+    assert.equal(result.verified,true);assert.equal(result.items[0].commentReceipt.id,'301');assert.equal(result.items[0].receipt,undefined);
+    assert.equal((await f.call('get_bookkeeping_status',{operationId:p.operationId})).items[0].commentReceipt.content,'Fictional receipt explanation');
+    assert.equal((await f.call('get_expense_comments',{expenseId:'201'})).items.length,2);
+    assert.equal((await f.call('get_expense_history',{expenseId:'201'})).items.length,1);
+    const duplicate=await f.call('preview_expense_comment',{expenseId:'201',content:'Fictional receipt explanation'});
+    assert.equal((await f.call('execute_bookkeeping',{operationId:duplicate.operationId,expectedPlan:duplicate.plan})).state,'blocked');
+    assert.equal(f.state.commentPosts,1);
+  }finally{f.db.sqlite.close();}
+});
+test('v22 uncertain comment with known ID reconciles only by verified read-back',async()=>{
+  const f=await setup();try{
+    addMetadataFixture(f);f.enable();
+    const p=await f.call('preview_expense_comment',{expenseId:'201',content:'Fictional note'});
+    f.state.failCommentRead=true;
+    const r=await f.call('execute_bookkeeping',{operationId:p.operationId,expectedPlan:p.plan});assert.equal(r.state,'unknown');assert.equal(f.state.commentPosts,1);
+    f.state.failCommentRead=false;
+    assert.ok((await f.call('reconcile_bookkeeping_outcome',{operationId:p.operationId,observedRemoteId:'999'})).error);
+    assert.equal((await f.call('reconcile_bookkeeping_outcome',{operationId:p.operationId,observedRemoteId:'301'})).state,'verified');
+    assert.equal(f.state.commentPosts,1);
+  }finally{f.db.sqlite.close();}
+});
+test('v22 lost comment response without persisted ID stays locked',async()=>{
+  const f=await setup();try{
+    addMetadataFixture(f);f.enable();
+    const p=await f.call('preview_expense_comment',{expenseId:'201',content:'Fictional note'});
+    f.state.loseCommentResponse=true;
+    const r=await f.call('execute_bookkeeping',{operationId:p.operationId,expectedPlan:p.plan});assert.equal(r.state,'unknown');assert.equal(f.state.commentPosts,1);
+    assert.ok((await f.call('reconcile_bookkeeping_outcome',{operationId:p.operationId,observedRemoteId:'301'})).error);
+    const q=await f.call('preview_live_expense_update',{expenseId:'201',appendNote:'Other'});
+    assert.ok((await f.call('execute_bookkeeping',{operationId:q.operationId,expectedPlan:q.plan})).error);
+    assert.equal(f.state.commentPosts,1);assert.equal(f.state.updatePosts,0);
   }finally{f.db.sqlite.close();}
 });
