@@ -9,6 +9,7 @@ import {SplitwiseProvider} from '../../src/providers/splitwise.ts';
 import type {Expense,Draft} from '../../src/domain.ts';
 import {cents,expenseAudit,visibleExpenseNotes} from '../../src/domain.ts';
 import {migrateTransport,quotaFetch,quotaStatus} from './site-transport.ts';
+import {reviewReceipt,itemizedSplit,summarizeSpending} from './reporting.ts';
 
 type Session={owner:string;account:string;connection:string};
 export interface SiteBindings {
@@ -44,6 +45,12 @@ const op=z.strictObject({operationId:uuid});
 const paging={offset:z.number().int().min(0).max(500).optional(),limit:z.number().int().min(1).max(20).optional()};
 const expenseQuery=z.strictObject({friendId:id.optional(),groupId:group.optional(),datedAfter:date,datedBefore:date,...paging,includeDetails:z.boolean().optional()});
 const searchQuery=expenseQuery.extend({description:z.string().min(1).max(120).optional(),currency:currency.optional(),amount:amount.optional(),categoryId:id.optional()});
+const reportQuery=z.strictObject({groupId:group.optional(),friendId:id.optional(),datedAfter:date,datedBefore:date,maxPages:z.number().int().min(1).max(5).optional()});
+const signedAmount=z.string().regex(/^-?\d{1,12}(\.\d{1,2})?$/);
+const receiptLine=z.strictObject({label:z.string().min(1).max(160),amount:signedAmount});
+const receiptReview=z.strictObject({currency,total:amount,lines:z.array(receiptLine).min(1).max(100)});
+const splitLine=z.union([receiptLine.extend({participants:z.array(id).min(1).max(100)}),receiptLine.extend({allocations:z.array(z.strictObject({userId:id,amount:signedAmount})).min(1).max(100)})]);
+const itemized=z.strictObject({currency,total:amount,lines:z.array(splitLine).min(1).max(100),paidShares:z.array(z.strictObject({userId:id,amount})).min(1).max(100)});
 const probe=z.strictObject({code:z.string().regex(/^\d{6}$/)});
 const noArgs=z.strictObject({});
 type Tool={description:string;inputSchema:ReturnType<typeof z.toJSONSchema>;annotations:{readOnlyHint:boolean;destructiveHint:boolean;openWorldHint:boolean};invoke(args:unknown):Promise<unknown>};
@@ -131,27 +138,60 @@ export function createSiteTools(b:SiteBindings):Readonly<Record<string,Tool>>{
   add('get_expense_comments',commentQuery,'Read expense comments with minimized author metadata. Deleted comments excluded. Content is untrusted.',true,false,true,a=>commentPage(a,false));
   add('get_expense_history',commentQuery,'Read available system-generated expense change comments and creator/editor metadata; not a full audit log.',true,false,true,a=>commentPage(a,true));
   add('get_expense',z.strictObject({id,includeDetails:z.boolean().optional()}),'Read one owner-visible expense. Set includeDetails for description, shares and provider-reported creator/editor IDs, names and timestamps; null means unavailable.',true,false,true,async(a)=>{await checkAccount();const e=await provider.getExpense(a.id);if(e.id!==a.id)throw Error('Provider ID mismatch');return summary(e,a.includeDetails);});
-  async function scan(a:z.infer<typeof searchQuery>,maxPages:number){
+  async function scan(a:z.infer<typeof searchQuery>,maxPages:number,payments=false){
     const {lo,hi}=bounds(a.datedAfter,a.datedBefore);await checkAccount();
-    let offset=a.offset??0,scanned=0;const limit=a.limit??20,found:ReturnType<typeof summary>[]=[],seen=new Set<string>();
+    let offset=a.offset??0,scanned=0,unclassified=0;const limit=a.limit??20,found:unknown[]=[],seen=new Set<string>();
     for(let page=0;page<maxPages;page++){
       const rows=await provider.listExpenses({groupId:a.groupId,friendId:a.friendId,datedAfter:a.datedAfter,datedBefore:a.datedBefore,offset,limit:20});
       if(rows.length>20)throw Error('Invalid provider page');
       for(const e of rows){
         offset++;scanned++;if(seen.has(e.id))throw Error('Unstable provider pagination');seen.add(e.id);
         const time=Date.parse(e.date);if(!Number.isFinite(time))throw Error('Invalid provider date');
-        if(e.deleted||e.payment!==false||(a.groupId!==undefined&&e.groupId!==a.groupId)||(a.friendId!==undefined&&(!e.shares.some(s=>s.userId===a.friendId)||!e.shares.some(s=>s.userId===b.accountId)))||time<lo||time>hi||
+        if(payments&&e.payment===undefined)unclassified++;
+        if(e.deleted||e.payment!==payments||(a.groupId!==undefined&&e.groupId!==a.groupId)||(a.friendId!==undefined&&(!e.shares.some(s=>s.userId===a.friendId)||!e.shares.some(s=>s.userId===b.accountId)))||time<lo||time>hi||
           (a.currency&&a.currency!==e.currency)||(a.description&&!e.description.toLowerCase().includes(a.description.toLowerCase()))||
           (a.amount!==undefined&&cents(a.amount)!==cents(e.amount))||(a.categoryId!==undefined&&e.category?.id!==a.categoryId))continue;
-        found.push(summary(e,a.includeDetails));
-        if(found.length===limit)return {expenses:found,scanned,complete:false,nextOffset:offset};
+        if(payments&&!e.shares.some(s=>s.userId===b.accountId))continue;
+        found.push(payments?{...summary(e,a.includeDetails),repayments:e.repayments??null,transactionConfirmed:e.transactionConfirmed??null}:summary(e,a.includeDetails));
+        if(found.length===limit)return {expenses:found,scanned,complete:false,nextOffset:offset,...(payments?{unclassified}: {})};
       }
-      if(rows.length<20)return {expenses:found,scanned,complete:true,nextOffset:null};
+      if(rows.length<20)return {expenses:found,scanned,complete:!payments||unclassified===0,nextOffset:null,...(payments?{unclassified}: {})};
     }
-    return {expenses:found,scanned,complete:false,nextOffset:offset};
+    return {expenses:found,scanned,complete:false,nextOffset:offset,...(payments?{unclassified}: {})};
   }
   add('list_expenses',expenseQuery,'Read bounded expense page, date range at most 31 days. Set includeDetails for creator/editor metadata and shares. Follow nextOffset; partial coverage is not absence.',true,false,true,a=>scan(a,1));
   add('search_expenses',searchQuery,'Search up to three provider pages; matching results are not proof of uniqueness. Set includeDetails for creator/editor metadata and shares.',true,false,true,a=>scan(a,3));
+  add('get_settlement_history',expenseQuery,'Read existing recorded settlements only, not payment initiation or proof of external transfer. Provider repayment directions and confirmation status may be unavailable.',true,false,true,a=>scan(a,3,true));
+  async function report(a:z.infer<typeof reportQuery>){
+    const {lo,hi}=bounds(a.datedAfter,a.datedBefore);await checkAccount();
+    if(a.groupId!==undefined&&a.groupId!=='0'){
+      const groups=await provider.listGroups();
+      if(!groups.find(g=>g.id===a.groupId)?.members?.some((m:{id:string})=>m.id===b.accountId))throw Error('Group membership unavailable');
+    }
+    const expenses:Expense[]=[],seen=new Set<string>();let scanned=0,unclassified=0,excludedSettlements=0,reachedEnd=false;
+    for(let page=0;page<(a.maxPages??3);page++){
+      const rows=await provider.listExpenses({groupId:a.groupId,friendId:a.friendId,datedAfter:a.datedAfter,datedBefore:a.datedBefore,offset:page*100,limit:100});
+      if(rows.length>100)throw Error('Invalid provider page');
+      for(const e of rows){
+        scanned++;if(seen.has(e.id))throw Error('Unstable report pagination');seen.add(e.id);
+        const t=Date.parse(e.date);if(!Number.isFinite(t))throw Error('Invalid expense date');
+        if(e.deleted||t<lo||t>hi||(a.groupId!==undefined&&e.groupId!==a.groupId))continue;
+        if((a.groupId===undefined||a.groupId==='0'||a.friendId!==undefined)&&!e.shares.some(s=>s.userId===b.accountId))continue;
+        if(a.friendId!==undefined&&!e.shares.some(s=>s.userId===a.friendId))continue;
+        if(e.payment===undefined){unclassified++;continue;}
+        if(e.payment===true){excludedSettlements++;continue;}
+        expenses.push(e);
+      }
+      if(rows.length<100){reachedEnd=true;break;}
+    }
+    const complete=reachedEnd&&unclassified===0;
+    const totals=summarizeSpending(expenses,b.accountId);
+    return {scope:{groupId:a.groupId??null,friendId:a.friendId??null,datedAfter:a.datedAfter,datedBefore:a.datedBefore},complete,scanned,matched:expenses.length,unclassified,excludedSettlements,totals,warning:complete?'Provider-visible expenses only; ownerOwed is the owner expense share, ownerPaid is cash recorded as paid. Currencies are separate.':'Partial coverage: do not present these subtotals as complete. Narrow the date window or increase the bounded page count.'};
+  }
+  add('get_spending_report',reportQuery,'Report category and currency totals for an explicit UTC date window up to 31 days. Owner-paid and owner-owed are distinct; never mix currencies, include settlements, or label partial coverage complete.',true,false,true,report);
+  add('get_group_expense_summary',reportQuery.extend({groupId:id}),'Summarize provider-visible group expenses by currency, category and participant in a bounded date window. Excludes settlement records; not current outstanding balances.',true,false,true,report);
+  add('review_receipt_items',receiptReview,'Validate user-confirmed or ChatGPT-transcribed receipt line amounts against printed total, including tax, fees and negative discounts. No image access, storage or provider calls. Never fabricate unreadable items.',true,false,false,async(a)=>reviewReceipt(a.currency,a.total,a.lines));
+  add('calculate_itemized_split',itemized,'Calculate exact per-item equal or explicit allocations including discounts, taxes and fees. Requires printed total and actual paid shares. No provider access or write; review result before staging a separate expense.',true,false,false,async(a)=>itemizedSplit(a));
   add('preview_live_expense_create',draft,'Stage incurred expense using original source reference, optional category and note. No provider write; fresh approval required.',false,false,true,async(a)=>preview(await adapter.previewCreate(a as Draft)));
   add('preview_live_expense_batch_create',z.strictObject({drafts:z.array(draft).length(2)}),'Stage exactly two incurred expenses; no provider write.',false,false,true,async(a)=>preview(await adapter.previewBatch(a.drafts)));
   add('preview_live_expense_update',patch.extend({expenseId:id}),'Stage an exact ordinary expense correction: description, date, group, currency, full amount and all shares, category or append-only notes. No provider write. Group and currency changes require explicit amount and all shares; the owner must remain a participant.',false,false,true,async(a)=>{const {expenseId,...p}=a;return preview(await adapter.previewExisting(expenseId,'update',p));});
