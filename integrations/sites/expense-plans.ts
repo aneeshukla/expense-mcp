@@ -3,7 +3,7 @@
 import {validate,matches,visibleExpenseNotes} from '../../src/domain.ts';
 import type {Draft,Expense,Share} from '../../src/domain.ts';
 
-export type Patch={description?:string;amount?:string;shares?:Share[];categoryId?:string;appendNote?:string;date?:string;groupId?:string;currency?:string};
+export type Patch={description?:string;amount?:string;shares?:Share[];categoryId?:string;appendNote?:string;replaceNote?:string;date?:string;groupId?:string;currency?:string};
 export type Snapshot={id:string;description:string;amount:string;currency:string;date:string;groupId:string;shares:Share[];deleted:boolean;updatedAt:string;payment:false;categoryId?:string|null;notes?:string};
 export type Plan=
   | {version:1;kind:'create';draft:Draft}
@@ -42,12 +42,12 @@ export function snapshot(expense:Expense,metadata=false):Snapshot{
 export function structuralUpdate(patch:Patch){return patch.date!==undefined||patch.groupId!==undefined||patch.currency!==undefined||patch.shares!==undefined;}
 export function prepareExisting(expense:Expense,kind:'update'|'delete'|'restore',patch?:Patch):Plan{
   const changesParticipants=patch?.shares!==undefined&&JSON.stringify(patch.shares.map(s=>s.userId).sort())!==JSON.stringify(expense.shares.map(s=>s.userId).sort());
-  const metadata=kind==='update'&&(patch?.categoryId!==undefined||patch?.appendNote!==undefined||patch?.date!==undefined||patch?.groupId!==undefined||patch?.currency!==undefined||changesParticipants);
+  const metadata=kind==='update'&&(patch?.categoryId!==undefined||patch?.appendNote!==undefined||patch?.replaceNote!==undefined||patch?.date!==undefined||patch?.groupId!==undefined||patch?.currency!==undefined||changesParticipants);
   if(metadata&&(expense.notesAvailable!==true||typeof expense.notes!=='string'||expense.category===undefined))throw Error('Expense metadata unavailable');
   const before=snapshot(expense,metadata);
   const after=structuredClone(before);
   if(kind==='update'){
-    if(before.deleted||!patch||Object.keys(patch).some(k=>!['description','amount','shares','categoryId','appendNote','date','groupId','currency'].includes(k)))throw Error('Unsupported update');
+    if(before.deleted||!patch||Object.keys(patch).some(k=>!['description','amount','shares','categoryId','appendNote','replaceNote','date','groupId','currency'].includes(k)))throw Error('Unsupported update');
     if((patch.amount===undefined)!==(patch.shares===undefined))throw Error('Full shares and amount must be supplied together');
     if(patch.currency!==undefined&&patch.currency!==before.currency&&(patch.amount===undefined||patch.shares===undefined))throw Error('Currency correction requires explicit total and all shares');
     if(patch.groupId!==undefined&&patch.groupId!==before.groupId&&(patch.amount===undefined||patch.shares===undefined))throw Error('Group move requires explicit total and all shares');
@@ -64,6 +64,11 @@ export function prepareExisting(expense:Expense,kind:'update'|'delete'|'restore'
     if(patch.categoryId!==undefined){
       id(patch.categoryId);
       if(before.categoryId!==patch.categoryId){after.categoryId=patch.categoryId;delta.categoryId=patch.categoryId;}
+    }
+    if(patch.appendNote!==undefined&&patch.replaceNote!==undefined)throw Error('Choose append or replace, not both');
+    if(patch.replaceNote!==undefined){
+      const next=replaceRawNote(expense.notes,patch.replaceNote);
+      if(next!==expense.notes){after.notes=visibleExpenseNotes(next);delta.replaceNote=patch.replaceNote;}
     }
     if(patch.appendNote!==undefined){
       const text=approvedText(patch.appendNote);
@@ -88,6 +93,16 @@ export function appendRawNote(raw:string,text:string){
   const addition=approvedText(text);
   if(('\n'+visibleExpenseNotes(raw)+'\n').includes('\n'+addition+'\n'))throw Error('Note already present');
   const next=raw+(raw&&!raw.endsWith('\n')?'\n':'')+addition;
+  if(next.length>2000)throw Error('Combined note exceeds limit');
+  return next;
+}
+// Preserve all exact internal marker lines, reject malformed marker material.
+export function replaceRawNote(raw:string,text:string){
+  if(typeof text!=='string')throw Error('Invalid replacement note');
+  if(text!=='')approvedText(text);
+  const lines=raw.split(/\r?\n/),markers=lines.filter(l=>/^\[expense-mcp:[0-9a-f-]{36}:\d+\]$/.test(l));
+  if(lines.some(l=>l.includes('[expense-mcp:')&&!markers.includes(l)))throw Error('Unknown marker format');
+  const next=[text,...markers].filter(Boolean).join('\n');
   if(next.length>2000)throw Error('Combined note exceeds limit');
   return next;
 }
