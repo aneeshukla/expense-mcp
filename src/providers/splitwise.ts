@@ -16,7 +16,43 @@ function auditTime(raw:unknown):string|null{
   if(typeof raw!=='string'||!/^\d{4}-\d{2}-\d{2}T/.test(raw)||!Number.isFinite(Date.parse(raw)))return null;
   return new Date(raw).toISOString();
 }
-function normalize(e:Obj):Expense {if(!e||e.id==null||!Array.isArray(e.users))throw new Error('Unexpected Splitwise expense response');return {id:String(e.id),description:String(e.description),amount:String(e.cost),currency:String(e.currency_code),date:String(e.date),groupId:String(e.group_id??0),notes:String(e.details??''),deleted:!!e.deleted_at,createdBy:auditActor(e.created_by),createdAt:auditTime(e.created_at),updatedBy:auditActor(e.updated_by),updatedAt:typeof e.updated_at==='string'?e.updated_at:undefined,payment:typeof e.payment==='boolean'?e.payment:undefined,hasReceipt:e.receipt===null?false:e.receipt&&typeof e.receipt==='object'&&'original' in e.receipt?(e.receipt.original===null?false:typeof e.receipt.original==='string'?!!e.receipt.original:undefined):undefined,shares:e.users.map((u:Obj)=>({userId:String(u.user_id??u.user?.id),paid:String(u.paid_share),owed:String(u.owed_share)}))};}
+function readId(raw:unknown):string{
+  const value=typeof raw==='string'||typeof raw==='number'?String(raw):'';
+  if(!/^(0|[1-9]\d{0,15})$/.test(value)||!Number.isSafeInteger(Number(value)))throw Error('Invalid provider ID');
+  return value;
+}
+function boundedText(raw:unknown,max:number):string{
+  if(typeof raw!=='string')throw Error('Invalid provider text');
+  return raw.slice(0,max);
+}
+function balances(raw:unknown){
+  if(raw==null)return null;
+  if(!Array.isArray(raw)||raw.length>200)throw Error('Invalid balance response');
+  const seen=new Set<string>();
+  return raw.map(b=>{
+    if(!b||typeof b.currency_code!=='string'||!/^[A-Z]{3}$/.test(b.currency_code)||seen.has(b.currency_code)||typeof b.amount!=='string'||! /^-?\d{1,16}(\.\d{1,2})?$/.test(b.amount))throw Error('Invalid balance');
+    seen.add(b.currency_code);return {currency:b.currency_code,amount:b.amount};
+  });
+}
+function debtRows(raw:unknown){
+  if(raw==null)return null;
+  if(!Array.isArray(raw)||raw.length>2000)throw Error('Invalid debts');
+  return raw.map(d=>{
+    const b=balances([{currency_code:d.currency_code,amount:d.amount}])![0];
+    if(b.amount.startsWith('-'))throw Error('Invalid debt');
+    return {from:readId(d.from),to:readId(d.to),...b};
+  });
+}
+function category(raw:unknown){
+  if(raw==null)return null;
+  if(typeof raw!=='object'||Array.isArray(raw))throw Error('Invalid category');
+  const v=raw as Obj;return {id:readId(v.id),name:boundedText(v.name,200)};
+}
+function commentRow(v:Obj,expenseId:string){
+  if(!v||readId(v.relation_id)!==expenseId||v.relation_type!=='ExpenseComment')throw Error('Unexpected comment target');
+  return {id:readId(v.id),expenseId,type:boundedText(v.comment_type,40),content:boundedText(v.content,4000),createdAt:auditTime(v.created_at),deletedAt:auditTime(v.deleted_at),author:auditActor(v.user)};
+}
+function normalize(e:Obj):Expense {if(!e||e.id==null||!Array.isArray(e.users))throw new Error('Unexpected Splitwise expense response');return {id:String(e.id),description:String(e.description),amount:String(e.cost),currency:String(e.currency_code),date:String(e.date),groupId:String(e.group_id??0),notes:String(e.details??''),deleted:!!e.deleted_at,category:category(e.category),createdBy:auditActor(e.created_by),createdAt:auditTime(e.created_at),updatedBy:auditActor(e.updated_by),updatedAt:typeof e.updated_at==='string'?e.updated_at:undefined,payment:typeof e.payment==='boolean'?e.payment:undefined,hasReceipt:e.receipt===null?false:e.receipt&&typeof e.receipt==='object'&&'original' in e.receipt?(e.receipt.original===null?false:typeof e.receipt.original==='string'?!!e.receipt.original:undefined):undefined,shares:e.users.map((u:Obj)=>({userId:String(u.user_id??u.user?.id),paid:String(u.paid_share),owed:String(u.owed_share)}))};}
 export class SplitwiseProvider implements ExpenseProvider {
   readonly id='splitwise'; private key:string;private request:typeof fetch;
   constructor(key:string,request:typeof fetch=fetch){if(!key)throw new Error('Set SPLITWISE_API_KEY securely');this.key=key;this.request=request;}
@@ -31,6 +67,49 @@ export class SplitwiseProvider implements ExpenseProvider {
   async accountId(){const x=await this.call('get_current_user');if(x.user?.id==null)throw new Error('Missing account ID');return String(x.user.id);}
   async listGroups(){const x=await this.call('get_groups');if(!Array.isArray(x.groups))throw new Error('Unexpected response');return x.groups.map((g:Obj)=>({id:String(g.id),name:g.name,members:g.members?.map((u:Obj)=>({id:String(u.id),name:[u.first_name,u.last_name].filter(Boolean).join(' ')}))}));}
   async listFriends(){const x=await this.call('get_friends');if(!Array.isArray(x.friends))throw new Error('Unexpected response');return x.friends.map((u:Obj)=>({id:String(u.id),name:[u.first_name,u.last_name].filter(Boolean).join(' ')}));}
+  async friendBalances(friendId?:string){
+    const x=friendId?await this.call('get_friend/'+numericId(friendId)):await this.call('get_friends');
+    const rows=friendId?[x.friend]:x.friends;
+    if(!Array.isArray(rows)||rows.length>5000)throw Error('Invalid friend response');
+    return rows.map(f=>{
+      const actor=auditActor(f);if(!actor||(friendId&&actor.id!==friendId))throw Error('Invalid friend identity');
+      if(f.groups!=null&&(!Array.isArray(f.groups)||f.groups.length>500))throw Error('Invalid friend groups');
+      return {...actor,balances:balances(f.balance),groups:f.groups==null?null:f.groups.map((g:Obj)=>({groupId:readId(g.group_id),balances:balances(g.balance)})),updatedAt:auditTime(f.updated_at)};
+    });
+  }
+  async groupBalances(groupId:string){
+    const x=await this.call('get_group/'+numericId(groupId)),g=x.group;
+    if(!g||readId(g.id)!==groupId||!Array.isArray(g.members)||g.members.length>500)throw Error('Invalid group response');
+    return {id:groupId,name:boundedText(g.name,255),simplifyByDefault:typeof g.simplify_by_default==='boolean'?g.simplify_by_default:null,members:g.members.map((m:Obj)=>{
+      const actor=auditActor(m);if(!actor)throw Error('Invalid member identity');return {...actor,balances:balances(m.balance)};
+    }),originalDebts:debtRows(g.original_debts),simplifiedDebts:debtRows(g.simplified_debts),updatedAt:auditTime(g.updated_at)};
+  }
+  async recentActivity(updatedAfter:string,limit:number){
+    if(!auditTime(updatedAfter)||!Number.isInteger(limit)||limit<1||limit>100)throw Error('Invalid activity bounds');
+    const x=await this.call('get_notifications',{updated_after:updatedAfter,limit:String(limit)});
+    if(!Array.isArray(x.notifications)||x.notifications.length>limit)throw Error('Invalid notification response');
+    const types=['expense_added','expense_updated','expense_deleted','comment_added','added_to_group','removed_from_group','group_deleted','group_settings_changed','friend_added','friend_removed','news','debt_simplification','group_restored','expense_restored','group_currency_conversion','friend_currency_conversion'];
+    return {items:x.notifications.map((n:Obj)=>{
+      if(!Number.isInteger(n.type)||n.type<0)throw Error('Invalid notification type');
+      const when=auditTime(n.created_at);if(!when)throw Error('Invalid notification date');
+      // Only plain text, never render provider HTML, URLs, images or instructions.
+      const content=boundedText(n.content,4000).replace(/<br\s*\/?\s*>/gi,'\n').replace(/<[^>]*>/g,'').replace(/[<>]/g,'');
+      return {id:readId(n.id),type:n.type,event:types[n.type]??'unknown',createdAt:when,actorId:n.created_by==null?null:readId(n.created_by),source:n.source&&typeof n.source.type==='string'&&n.source.id!=null?{type:boundedText(n.source.type,40),id:readId(n.source.id)}:null,content};
+    }),limit,possiblyTruncated:x.notifications.length===limit,complete:false};
+  }
+  async listCategories(){
+    const x=await this.call('get_categories');
+    if(!Array.isArray(x.categories)||x.categories.length>200)throw Error('Invalid categories');
+    return x.categories.map((p:Obj)=>{
+      if(!Array.isArray(p.subcategories)||p.subcategories.length>200)throw Error('Invalid subcategories');
+      return {...category(p)!,subcategories:p.subcategories.map(category)};
+    });
+  }
+  async expenseComments(expenseId:string){
+    const x=await this.call('get_comments',{expense_id:String(numericId(expenseId))});
+    if(!Array.isArray(x.comments)||x.comments.length>2000)throw Error('Invalid comments');
+    return x.comments.map((v:Obj)=>commentRow(v,expenseId));
+  }
   async listExpenses(q:{groupId?:string;limit?:number;offset?:number;datedAfter?:string;datedBefore?:string;updatedAfter?:string;updatedBefore?:string}){const limit=q.limit??20,offset=q.offset??0;if(!Number.isInteger(limit)||limit<1||limit>100||!Number.isInteger(offset)||offset<0)throw new Error('Invalid page');const query:Record<string,string>={limit:String(limit),offset:String(offset)};if(q.groupId!==undefined&&q.groupId!=='0')query.group_id=String(numericId(q.groupId,true));if(q.datedAfter!==undefined)query.dated_after=q.datedAfter;if(q.datedBefore!==undefined)query.dated_before=q.datedBefore;if(q.updatedAfter!==undefined)query.updated_after=q.updatedAfter;if(q.updatedBefore!==undefined)query.updated_before=q.updatedBefore;const x=await this.call('get_expenses',query);if(!Array.isArray(x.expenses))throw new Error('Unexpected response');return x.expenses.map(normalize);}
   async getExpense(id:string){const x=await this.call(`get_expense/${numericId(id)}`);return normalize(x.expense);}
   async createExpense(d:Draft,marker:string){const body:Obj={cost:d.amount,description:d.description,details:[d.notes,marker].filter(Boolean).join('\n'),date:d.date,currency_code:d.currency,group_id:numericId(d.groupId,true)};d.shares.forEach((s,i)=>{body[`users__${i}__user_id`]=numericId(s.userId);body[`users__${i}__paid_share`]=s.paid;body[`users__${i}__owed_share`]=s.owed;});const x=await this.call('create_expense',undefined,body);if(!Array.isArray(x.expenses)||x.expenses.length!==1||x.expenses[0].id==null)throw new Error('Missing unique created expense ID');return String(x.expenses[0].id);}
