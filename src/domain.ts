@@ -2,13 +2,17 @@ export type Share = { userId: string; paid: string; owed: string };
 export type Draft = { sourceRef: string; description: string; amount: string; currency: string; date: string; groupId: string; shares: Share[]; notes?: string };
 // Optional provider-reported audit metadata, never inferred from paid shares.
 export type ExpenseActor = {id:string;name?:string};
-export type Expense = Omit<Draft, 'sourceRef'|'notes'> & { id: string; notes: string; deleted: boolean; createdBy?:ExpenseActor|null; createdAt?:string|null; updatedBy?:ExpenseActor|null; updatedAt?:string; payment?:boolean; hasReceipt?:boolean };
+export type ExpenseCategory = {id:string;name:string};
+export type Expense = Omit<Draft, 'sourceRef'|'notes'> & { id: string; notes: string; deleted: boolean; category?:ExpenseCategory|null; createdBy?:ExpenseActor|null; createdAt?:string|null; updatedBy?:ExpenseActor|null; updatedAt?:string; payment?:boolean; hasReceipt?:boolean };
 // Explicit allowlist for detailed expense reads. Missing metadata is unknown,
 // not a claim that the payer or the authenticated owner created the record.
 export function expenseAudit(e:Expense){
   const actor=(a:ExpenseActor|null|undefined)=>a?{id:a.id,...(a.name?{name:a.name}:{})}:null;
   return {createdBy:actor(e.createdBy),createdAt:e.createdAt??null,updatedBy:actor(e.updatedBy),updatedAt:e.updatedAt??null};
 }
+// Remove internal idempotency marker lines from the user-facing note. Preserve
+// them in raw provider metadata for duplicate detection and reconciliation.
+export function visibleExpenseNotes(notes:string){return notes.split(/\r?\n/).filter(line=>!/^\[expense-mcp:[0-9a-f-]{36}:\d+\]$/.test(line)).join('\n');}
 export interface ExpenseProvider {
   readonly id: string;
   accountId(): Promise<string>;
