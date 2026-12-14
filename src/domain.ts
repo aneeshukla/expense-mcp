@@ -4,7 +4,7 @@ export type Draft = { sourceRef: string; description: string; amount: string; cu
 export type ExpenseActor = {id:string;name?:string};
 export type ExpenseCategory = {id:string;name:string};
 export type ExpenseComment = {id:string;expenseId:string;type:string;content:string;createdAt:string|null;deletedAt:string|null;author:ExpenseActor|null};
-export type Expense = Omit<Draft, 'sourceRef'|'notes'> & { id: string; notes: string; deleted: boolean; category?:ExpenseCategory|null; createdBy?:ExpenseActor|null; createdAt?:string|null; updatedBy?:ExpenseActor|null; updatedAt?:string; payment?:boolean; hasReceipt?:boolean };
+export type Expense = Omit<Draft, 'sourceRef'|'notes'> & { id: string; notes: string; deleted: boolean; category?:ExpenseCategory|null; notesAvailable?:boolean; createdBy?:ExpenseActor|null; createdAt?:string|null; updatedBy?:ExpenseActor|null; updatedAt?:string; payment?:boolean; hasReceipt?:boolean };
 // Explicit allowlist for detailed expense reads. Missing metadata is unknown,
 // not a claim that the payer or the authenticated owner created the record.
 export function expenseAudit(e:Expense){
