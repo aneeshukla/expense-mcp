@@ -52,7 +52,7 @@ function commentRow(v:Obj,expenseId:string){
   if(!v||readId(v.relation_id)!==expenseId||v.relation_type!=='ExpenseComment')throw Error('Unexpected comment target');
   return {id:readId(v.id),expenseId,type:boundedText(v.comment_type,40),content:boundedText(v.content,4000),createdAt:auditTime(v.created_at),deletedAt:auditTime(v.deleted_at),author:auditActor(v.user)};
 }
-function normalize(e:Obj):Expense {if(!e||e.id==null||!Array.isArray(e.users))throw new Error('Unexpected Splitwise expense response');return {id:String(e.id),description:String(e.description),amount:String(e.cost),currency:String(e.currency_code),date:String(e.date),groupId:String(e.group_id??0),notes:String(e.details??''),deleted:!!e.deleted_at,category:category(e.category),createdBy:auditActor(e.created_by),createdAt:auditTime(e.created_at),updatedBy:auditActor(e.updated_by),updatedAt:typeof e.updated_at==='string'?e.updated_at:undefined,payment:typeof e.payment==='boolean'?e.payment:undefined,hasReceipt:e.receipt===null?false:e.receipt&&typeof e.receipt==='object'&&'original' in e.receipt?(e.receipt.original===null?false:typeof e.receipt.original==='string'?!!e.receipt.original:undefined):undefined,shares:e.users.map((u:Obj)=>({userId:String(u.user_id??u.user?.id),paid:String(u.paid_share),owed:String(u.owed_share)}))};}
+function normalize(e:Obj):Expense {if(!e||e.id==null||!Array.isArray(e.users))throw new Error('Unexpected Splitwise expense response');return {id:String(e.id),description:String(e.description),amount:String(e.cost),currency:String(e.currency_code),date:String(e.date),groupId:String(e.group_id??0),notes:String(e.details??''),notesAvailable:e.details===null||typeof e.details==='string',deleted:!!e.deleted_at,category:category(e.category),createdBy:auditActor(e.created_by),createdAt:auditTime(e.created_at),updatedBy:auditActor(e.updated_by),updatedAt:typeof e.updated_at==='string'?e.updated_at:undefined,payment:typeof e.payment==='boolean'?e.payment:undefined,hasReceipt:e.receipt===null?false:e.receipt&&typeof e.receipt==='object'&&'original' in e.receipt?(e.receipt.original===null?false:typeof e.receipt.original==='string'?!!e.receipt.original:undefined):undefined,shares:e.users.map((u:Obj)=>({userId:String(u.user_id??u.user?.id),paid:String(u.paid_share),owed:String(u.owed_share)}))};}
 export class SplitwiseProvider implements ExpenseProvider {
   readonly id='splitwise'; private key:string;private request:typeof fetch;
   constructor(key:string,request:typeof fetch=fetch){if(!key)throw new Error('Set SPLITWISE_API_KEY securely');this.key=key;this.request=request;}
@@ -113,14 +113,23 @@ export class SplitwiseProvider implements ExpenseProvider {
   async listExpenses(q:{groupId?:string;limit?:number;offset?:number;datedAfter?:string;datedBefore?:string;updatedAfter?:string;updatedBefore?:string}){const limit=q.limit??20,offset=q.offset??0;if(!Number.isInteger(limit)||limit<1||limit>100||!Number.isInteger(offset)||offset<0)throw new Error('Invalid page');const query:Record<string,string>={limit:String(limit),offset:String(offset)};if(q.groupId!==undefined&&q.groupId!=='0')query.group_id=String(numericId(q.groupId,true));if(q.datedAfter!==undefined)query.dated_after=q.datedAfter;if(q.datedBefore!==undefined)query.dated_before=q.datedBefore;if(q.updatedAfter!==undefined)query.updated_after=q.updatedAfter;if(q.updatedBefore!==undefined)query.updated_before=q.updatedBefore;const x=await this.call('get_expenses',query);if(!Array.isArray(x.expenses))throw new Error('Unexpected response');return x.expenses.map(normalize);}
   async getExpense(id:string){const x=await this.call(`get_expense/${numericId(id)}`);return normalize(x.expense);}
   async createExpense(d:Draft,marker:string){const body:Obj={cost:d.amount,description:d.description,details:[d.notes,marker].filter(Boolean).join('\n'),date:d.date,currency_code:d.currency,group_id:numericId(d.groupId,true)};d.shares.forEach((s,i)=>{body[`users__${i}__user_id`]=numericId(s.userId);body[`users__${i}__paid_share`]=s.paid;body[`users__${i}__owed_share`]=s.owed;});const x=await this.call('create_expense',undefined,body);if(!Array.isArray(x.expenses)||x.expenses.length!==1||x.expenses[0].id==null)throw new Error('Missing unique created expense ID');return String(x.expenses[0].id);}
-  async updateExpense(id:string,patch:{description?:string;amount?:string;shares?:Share[]}){
+  async updateExpense(id:string,patch:{description?:string;amount?:string;shares?:Share[];categoryId?:string;notes?:string}){
     const body:Obj={};
     if(patch.description!==undefined)body.description=patch.description;
+    if(patch.categoryId!==undefined)body.category_id=numericId(patch.categoryId);
+    if(patch.notes!==undefined){if(typeof patch.notes!=='string'||patch.notes.length>2000)throw Error('Invalid notes');body.details=patch.notes;}
     if((patch.amount===undefined)!==(patch.shares===undefined))throw Error('Amount and shares required together');
     if(patch.amount!==undefined&&patch.shares!==undefined){body.cost=patch.amount;patch.shares.forEach((s,i)=>{body[`users__${i}__user_id`]=numericId(s.userId);body[`users__${i}__paid_share`]=s.paid;body[`users__${i}__owed_share`]=s.owed;});}
     if(!Object.keys(body).length)throw Error('Empty patch');
     const x=await this.call(`update_expense/${numericId(id)}`,undefined,body);
     if(!Array.isArray(x.expenses)||x.expenses.length!==1||String(x.expenses[0].id)!==id)throw Error('Missing updated expense ID');
+  }
+  async createComment(expenseId:string,content:string){
+    if(typeof content!=='string'||!content.trim()||content.length>1000)throw Error('Invalid comment');
+    const x=await this.call('create_comment',undefined,{expense_id:numericId(expenseId),content});
+    const c=commentRow(x.comment,expenseId);
+    if(c.type!=='User'||c.content!==content||c.deletedAt!==null||!c.author||!c.createdAt)throw Error('Unexpected comment result');
+    return c.id;
   }
   async deleteExpense(id:string){const x=await this.call(`delete_expense/${numericId(id)}`,undefined,{});if(x.success!==true)throw Error('Deletion not confirmed');}
   async restoreExpense(id:string){const x=await this.call(`undelete_expense/${numericId(id)}`,undefined,{});if(x.success!==true)throw Error('Restoration not confirmed');}
