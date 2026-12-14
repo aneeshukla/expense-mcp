@@ -6,7 +6,7 @@ import {SiteExecutionAdapter} from './live-adapter.ts';
 import type {Database,Host} from './live-adapter.ts';
 import {prepareCreate,prepareBatch,planDigest} from './expense-plans.ts';
 import type {Plan} from './expense-plans.ts';
-import type {Draft,Expense,ExpenseProvider} from '../../src/domain.ts';
+import type {Draft,Expense,ExpenseProvider,ExpenseComment} from '../../src/domain.ts';
 import {validate} from '../../src/domain.ts';
 
 type Identity=Awaited<ReturnType<Host['requireOwner']>>;
@@ -25,7 +25,7 @@ export interface DelegatedWriteHost extends Host {
   ownerDelegationEnabled(identity:Identity):Promise<boolean>;
 }
 export type Receipt={expenseId:string;description:string;amount:string;currency:string;date:string;groupId:string;deleted:boolean;shares:{userId:string;paid:string;owed:string}[]};
-export type ChatResult={operationId:string;state:string;verified:boolean;items:{index:number;state:string;receipt?:Receipt;remoteId?:string;failureCode?:string;duplicateCandidateId?:string;retryable?:boolean}[];message:string};
+export type ChatResult={operationId:string;state:string;verified:boolean;items:{index:number;state:string;receipt?:Receipt;commentReceipt?:ExpenseComment;remoteId?:string;failureCode?:string;duplicateCandidateId?:string;retryable?:boolean}[];message:string};
 
 function receipt(e:Expense):Receipt{
   if(e.payment!==false||typeof e.deleted!=='boolean'||!e.id)throw Error('Unverified expense');
@@ -46,12 +46,13 @@ function result(s:Status,actual:Map<string,Expense>):ChatResult{
       failureCode:i.failureCode,duplicateCandidateId:i.duplicateCandidateId,
       retryable:['blocked','partial'].includes(s.state)&&i.state==='pending'&&!i.remoteId&&i.failureCode!=='possible_duplicate'&&i.failureCode!=='duplicate_source'};
     // Never display a requested draft or pre-write snapshot as the actual result.
-    if(i.state==='verified'&&i.remoteId&&actual.has(i.remoteId)){
+    if(i.state==='verified'&&i.commentReceipt)item.commentReceipt=i.commentReceipt;
+    else if(i.state==='verified'&&i.remoteId&&actual.has(i.remoteId)){
       try{item.receipt=receipt(actual.get(i.remoteId)!);}catch{/* Missing receipt is not fabricated. */}
     }
     return item;
   });
-  const verified=s.state==='verified'&&items.length>0&&items.every(i=>i.state==='verified'&&i.receipt);
+  const verified=s.state==='verified'&&items.length>0&&items.every(i=>i.state==='verified'&&(i.receipt||i.commentReceipt));
   const message=verified?'Expense change completed and independently read back from Splitwise.'
     :s.state==='unknown'||s.state==='sending'?'Outcome uncertain. Do not retry; use read-only reconciliation.'
     :s.state==='verified'?'Previously verified operation; fresh receipt unavailable in this invocation.'
@@ -172,5 +173,7 @@ export function renderReviewSummary(plan:Plan,names:Readonly<Record<string,strin
   };
   if(plan.kind==='create')return entry(plan.draft,'Add expense');
   if(plan.kind==='batch')return plan.drafts.map((d,i)=>entry(d,'Add expense '+(i+1))).join('');
-  return entry(plan.before,'Before — '+(plan.before.deleted?'deleted':'active'))+entry(plan.after,'After — '+(plan.after.deleted?'deleted':'active'));
+  if(plan.kind==='comment')return entry(plan.before,'Add comment to expense '+plan.before.id)+'<p>'+esc(plan.content)+'</p>';
+  const metadata=(s:typeof plan.before)=>s.notes===undefined?'':'<p>Category ID: '+esc(s.categoryId??'unavailable')+'</p><pre>'+esc(s.notes)+'</pre>';
+  return entry(plan.before,'Before — '+(plan.before.deleted?'deleted':'active'))+metadata(plan.before)+entry(plan.after,'After — '+(plan.after.deleted?'deleted':'active'))+metadata(plan.after);
 }
