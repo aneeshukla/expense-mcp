@@ -1,9 +1,9 @@
 // Runtime-independent Site execution adapter. Only the trusted host can construct
 // an instance and invoke approveAndExecute from its authenticated owner review UI.
 // Never register approveAndExecute as an MCP tool. No secrets or host-specific IDs.
-import {prepareCreate,prepareBatch,prepareExisting,matchesBefore,matchesAfter,verifyCreated} from './expense-plans.ts';
+import {prepareCreate,prepareBatch,prepareExisting,prepareComment,appendRawNote,matchesBefore,matchesAfter,verifyCreated} from './expense-plans.ts';
 import type {Plan,Patch} from './expense-plans.ts';
-import type {Draft,Expense,ExpenseProvider} from '../../src/domain.ts';
+import type {Draft,Expense,ExpenseProvider,ExpenseComment} from '../../src/domain.ts';
 import {cents,validate} from '../../src/domain.ts';
 export interface Statement {
   bind(...values:(string|number|null)[]):Statement;
@@ -15,11 +15,11 @@ export interface Database {
   batch(statements:Statement[]):Promise<{success:boolean;meta:{changes:number}}[]>;
 }
 type Identity={owner:string;account:string};
-type Envelope={plan:Plan;preserved:string|null};
+type Envelope={plan:Plan;preserved:string|null;preservedAfter?:string};
 type Row={id:string;owner:string;account:string;payload:string;digest:string;state:string;expires:number;progress:string};
 type FailureCode='preflight_failed'|'possible_duplicate'|'duplicate_source'|'confirmed_not_applied'|'write_outcome_unknown';
 export type VerifiedReceipt={expenseId:string;description:string;amount:string;currency:string;date:string;groupId:string;deleted:boolean;shares:{userId:string;paid:string;owed:string}[]};
-type Item={index:number;state:'pending'|'sending'|'verified'|'unknown';remoteId?:string;failureCode?:FailureCode;duplicateCandidateId?:string;receipt?:VerifiedReceipt};
+type Item={index:number;state:'pending'|'sending'|'verified'|'unknown';remoteId?:string;failureCode?:FailureCode;duplicateCandidateId?:string;receipt?:VerifiedReceipt;commentReceipt?:ExpenseComment};
 // Called only after the operation-specific verification succeeds. Persist the
 // actual receipt in the same journal transition as verified, not a separate write.
 function verifiedReceipt(e:Expense):VerifiedReceipt{
@@ -87,8 +87,8 @@ export class SiteExecutionAdapter {
     const r=await this.db.prepare('SELECT * FROM emcp_v12_operations WHERE id=? AND owner=? AND account=?').bind(id,i.owner,i.account).first<Row>();
     if(!r)throw Error('Operation not found');if(await hash(r.payload)!==r.digest)throw Error('Plan integrity failure');return r;
   }
-  private async reserve(i:Identity,plan:Plan,preserved:string|null){
-    const id=crypto.randomUUID(),payload=JSON.stringify({plan,preserved} satisfies Envelope),digest=await hash(payload),expires=Date.now()+15*60*1000;
+  private async reserve(i:Identity,plan:Plan,preserved:string|null,preservedAfter?:string){
+    const id=crypto.randomUUID(),payload=JSON.stringify({plan,preserved,...(preservedAfter!==undefined?{preservedAfter}:{})} satisfies Envelope),digest=await hash(payload),expires=Date.now()+15*60*1000;
     const items:Item[]=Array.from({length:Math.max(1,itemsFor(plan).length)},(_,index)=>({index,state:'pending'}));
     const statements=[this.db.prepare("INSERT INTO emcp_v12_operations VALUES(?,?,?,?,?,'previewed',?,?)").bind(id,i.owner,i.account,payload,digest,expires,JSON.stringify(items))];
     // D1 batch is atomic: one duplicated source rolls the entire reservation back.
@@ -125,7 +125,31 @@ export class SiteExecutionAdapter {
     if(!validRemoteId(id))throw Error('Invalid target');
     const i=await this.verifiedIdentity(),current=await this.provider.getExpense(id);
     if(current.id!==id)throw Error('Unexpected expense');
-    return this.reserve(i,prepareExisting(current,kind,patch),await retained(current));
+    const plan=prepareExisting(current,kind,patch);
+    if(plan.kind==='update'&&plan.patch.categoryId!==undefined)await this.assertCategory(plan.patch.categoryId);
+    const preserved=await retained(current);
+    const preservedAfter=plan.kind==='update'&&plan.patch.appendNote!==undefined?await retained({...current,notes:appendRawNote(current.notes,plan.patch.appendNote)}):undefined;
+    return this.reserve(i,plan,preserved,preservedAfter);
+  }
+  private async assertCategory(categoryId:string){
+    if(!this.provider.listCategories)throw Error('Categories unavailable');
+    const categories=await this.provider.listCategories();
+    if(!categories.some(p=>p.subcategories.some(s=>s?.id===categoryId)))throw Error('Selectable subcategory required');
+  }
+  async previewComment(id:string,content:string){
+    if(!validRemoteId(id)||!this.provider.expenseComments||!this.provider.createComment)throw Error('Comment unavailable');
+    const i=await this.verifiedIdentity(),current=await this.provider.getExpense(id);
+    if(current.id!==id||!current.shares.some(s=>s.userId===i.account))throw Error('Expense access unavailable');
+    return this.reserve(i,prepareComment(current,content),await retained(current));
+  }
+  private async verifyComment(plan:Extract<Plan,{kind:'comment'}>,remoteId:string,account:string){
+    if(!this.provider.expenseComments)throw Error('Comment verification unavailable');
+    const rows=await this.provider.expenseComments(plan.before.id);
+    const matches=rows.filter(c=>c.id===remoteId);
+    if(matches.length!==1)throw Error('Comment ID not independently verified');
+    const comment=matches[0];
+    if(comment.expenseId!==plan.before.id||comment.type!=='User'||comment.deletedAt!==null||comment.author?.id!==account||comment.content!==plan.content||!comment.createdAt)throw Error('Comment read-back mismatch');
+    return comment;
   }
   async status(id:string){const r=await this.row(id,await this.identity());return {id:r.id,state:r.state,items:JSON.parse(r.progress) as Item[]};}
   // Owner-scoped read only. The plan is parsed from the same integrity-checked
@@ -241,7 +265,7 @@ export class SiteExecutionAdapter {
     const i=await this.identity(),r=await this.row(id,i);
     if(expectedDigest!==undefined&&r.digest!==expectedDigest)throw Error('Plan changed');
     if(r.state!=='previewed')return this.status(id);
-    const {plan,preserved}=JSON.parse(r.payload) as Envelope,review={id,digest:r.digest,expires:r.expires,plan};
+    const {plan,preserved,preservedAfter}=JSON.parse(r.payload) as Envelope,review={id,digest:r.digest,expires:r.expires,plan};
     if(Date.now()>=r.expires||!await this.host.writesEnabled()||!await authorize(review,i))throw Error('Owner authorization unavailable');
     // The single account lock and CAS are atomic in D1; an unknown outcome
     // blocks all further writes for the account until operator reconciliation.
@@ -249,6 +273,8 @@ export class SiteExecutionAdapter {
     if(!claim.success||claim.meta.changes!==1)throw Error('Approval already used or unavailable');
     const items=JSON.parse(r.progress) as Item[],drafts=itemsFor(plan);
     let active:Item|undefined;
+    let currentExpense:Expense|undefined;
+    let existingComments:ExpenseComment[]=[];
     try{
       if(await this.provider.accountId()!==i.account)throw Error('Provider account mismatch');
       for(const item of items){
@@ -256,8 +282,14 @@ export class SiteExecutionAdapter {
         if(drafts.length)await this.eligible(drafts[item.index],i);
         else{
           if(!('before' in plan))throw Error('Invalid plan');
-          const current=await this.provider.getExpense(plan.before.id);
+          const current=await this.provider.getExpense(plan.before.id);currentExpense=current;
           if(!matchesBefore(plan,current)||await retained(current)!==preserved||!current.shares.some(s=>s.userId===i.account))throw Error('Stale or unauthorized expense');
+          if(plan.kind==='update'&&plan.patch.categoryId!==undefined)await this.assertCategory(plan.patch.categoryId);
+          if(plan.kind==='comment'){
+            if(!this.provider.expenseComments||!this.provider.createComment)throw Error('Comment unavailable');
+            existingComments=await this.provider.expenseComments(plan.before.id);
+            if(existingComments.some(c=>c.author?.id===i.account&&c.type==='User'&&c.deletedAt===null&&c.content===plan.content))throw new PreflightFailure('possible_duplicate');
+          }
           if(plan.kind==='update'&&!this.provider.updateExpense||plan.kind==='delete'&&!this.provider.deleteExpense||plan.kind==='restore'&&!this.provider.restoreExpense)throw Error('Mutation unavailable');
         }
         if(Date.now()>=r.expires||!await this.host.writesEnabled())throw Error('Write permission expired or disabled');
@@ -270,13 +302,22 @@ export class SiteExecutionAdapter {
           const actual=await this.provider.getExpense(remote);
           if(!verifyCreated(d,actual,remote,marker))throw Error('Creation read-back mismatch');
           item.receipt=verifiedReceipt(actual);
+        }else if(plan.kind==='comment'){
+          const remote=await this.dispatch(item,()=>this.provider.createComment!(plan.before.id,plan.content));
+          if(!validRemoteId(remote)||existingComments.some(c=>c.id===remote))throw Error('Unexpected comment ID');
+          item.remoteId=remote;await this.persist(r,'sending',items);
+          item.commentReceipt=await this.verifyComment(plan,remote,i.account);
         }else if('before' in plan){
           const target=plan.before.id;item.remoteId=target;
-          if(plan.kind==='update')await this.dispatch(item,()=>this.provider.updateExpense!(target,plan.patch));
+          if(plan.kind==='update'){
+            const {appendNote,...fields}=plan.patch;
+            const providerPatch={...fields,...(appendNote!==undefined?{notes:appendRawNote(currentExpense!.notes,appendNote)}:{})};
+            await this.dispatch(item,()=>this.provider.updateExpense!(target,providerPatch));
+          }
           else if(plan.kind==='delete')await this.dispatch(item,()=>this.provider.deleteExpense!(target));
           else await this.dispatch(item,()=>this.provider.restoreExpense!(target));
           const actual=await this.provider.getExpense(target);
-          if(!matchesAfter(plan,actual)||await retained(actual)!==preserved)throw Error('Mutation read-back mismatch');
+          if(!matchesAfter(plan,actual)||await retained(actual)!==(preservedAfter??preserved))throw Error('Mutation read-back mismatch');
           item.receipt=verifiedReceipt(actual);
         }
         item.state='verified';await this.persist(r,'sending',items);active=undefined;
@@ -301,13 +342,23 @@ export class SiteExecutionAdapter {
   async reconcileUnknown(id:string,observedRemoteId?:string){
     const i=await this.verifiedIdentity(),r=await this.row(id,i);
     if(r.state!=='unknown')throw Error('Only unknown outcomes can be reconciled');
-    const {plan,preserved}=JSON.parse(r.payload) as Envelope,items=JSON.parse(r.progress) as Item[],drafts=itemsFor(plan);
+    const {plan,preserved,preservedAfter}=JSON.parse(r.payload) as Envelope,items=JSON.parse(r.progress) as Item[],drafts=itemsFor(plan);
     const item=items.find(x=>x.state==='unknown');
     if(!item||items.filter(x=>x.state==='unknown').length!==1)throw Error('Ambiguous journal');
+    // A comment without a persisted provider ID cannot be uniquely attributed
+    // to this dispatch. Keep it locked for operator investigation; no retry.
+    if(plan.kind==='comment'){
+      if(!item.remoteId||!validRemoteId(item.remoteId)||(observedRemoteId!==undefined&&observedRemoteId!==item.remoteId))throw Error('Persisted comment ID required');
+      item.commentReceipt=await this.verifyComment(plan,item.remoteId,i.account);
+      item.state='verified';delete item.failureCode;
+      const result=await this.db.prepare("UPDATE emcp_v12_operations SET state='verified',progress=? WHERE id=? AND owner=? AND account=? AND state='unknown' AND progress=?").bind(JSON.stringify(items),id,i.owner,i.account,r.progress).run();
+      if(!result.success||result.meta.changes!==1)throw Error('Concurrent reconciliation');
+      return this.status(id);
+    }
     const target=drafts.length?(item.remoteId??observedRemoteId):('before' in plan?plan.before.id:undefined);
     if(!target||!validRemoteId(target)||(observedRemoteId!==undefined&&observedRemoteId!==target))throw Error('Exact observed provider ID required');
     const actual=await this.provider.getExpense(target);
-    const verified=drafts.length?verifyCreated(drafts[item.index],actual,target,'[expense-mcp:'+id+':'+item.index+']'):matchesAfter(plan,actual)&&await retained(actual)===preserved;
+    const verified=drafts.length?verifyCreated(drafts[item.index],actual,target,'[expense-mcp:'+id+':'+item.index+']'):matchesAfter(plan,actual)&&await retained(actual)===(preservedAfter??preserved);
     if(!verified)throw Error('Desired state not independently verified; do not retry');
     item.receipt=verifiedReceipt(actual);item.remoteId=target;item.state='verified';delete item.failureCode;
     const next=items.every(x=>x.state==='verified')?'verified':'partial';
