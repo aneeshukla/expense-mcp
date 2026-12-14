@@ -132,3 +132,26 @@ test('v20 upstream rate limit is respected without automatic retry',async()=>{
     const b=quotaFetch(db,'1',fake,()=>time()+86400000);await assert.rejects(b(url));assert.equal(sent,1);
   }finally{db.sqlite.close();}
 });
+
+test('expense audit metadata is independent of payer and minimized on detailed get/list/search',async()=>{
+  const f=await setup();try{
+    f.enable();
+    f.rows.push({id:201,cost:'12.34',description:'Fictional ticket',date:'2025-01-01T12:00:00Z',currency_code:'USD',group_id:0,details:'',deleted_at:null,payment:false,receipt:null,created_at:'2025-01-02T10:00:00Z',updated_at:'2025-01-03T11:00:00Z',created_by:{id:2,first_name:'Fixture',last_name:'Creator',email:'fictional@example.invalid',picture:{medium:'hidden'}},updated_by:{id:3,first_name:'Fixture',last_name:'Editor',email:'hidden@example.invalid'},users:[{user_id:1,paid_share:'12.34',owed_share:'6.17'},{user_id:2,paid_share:'0.00',owed_share:'6.17'}]});
+    const expected={createdBy:{id:'2',name:'Fixture Creator'},createdAt:'2025-01-02T10:00:00.000Z',updatedBy:{id:'3',name:'Fixture Editor'},updatedAt:'2025-01-03T11:00:00Z'};
+    const before=f.state.requests;
+    const detail=await f.call('get_expense',{id:'201',includeDetails:true});
+    assert.equal(f.state.requests-before,2); // existing account check and GET only
+    for(const [k,v] of Object.entries(expected))assert.deepEqual(detail[k],v);
+    assert.equal(detail.participants[0].paid,'12.34');assert.equal(detail.participants[0].id,'1');
+    assert.ok(!JSON.stringify(detail).includes('example.invalid'));assert.ok(!JSON.stringify(detail).includes('picture'));
+    const q={datedAfter:'2025-01-01T00:00:00Z',datedBefore:'2025-01-02T00:00:00Z',includeDetails:true};
+    for(const tool of ['list_expenses','search_expenses']){
+      const result=await f.call(tool,q);for(const [k,v] of Object.entries(expected))assert.deepEqual(result.expenses[0][k],v);
+    }
+    const minimal=await f.call('get_expense',{id:'201'});assert.equal('createdBy' in minimal,false);
+    delete f.rows[0].created_by;delete f.rows[0].created_at;f.rows[0].updated_by={id:'invalid',email:'hidden@example.invalid'};
+    const unknown=await f.call('get_expense',{id:'201',includeDetails:true});
+    assert.equal(unknown.createdBy,null);assert.equal(unknown.createdAt,null);assert.equal(unknown.updatedBy,null);
+    assert.equal(f.state.posts,0);
+  }finally{f.db.sqlite.close();}
+});
