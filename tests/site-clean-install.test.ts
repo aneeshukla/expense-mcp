@@ -58,7 +58,7 @@ async function setup(){
     if(endpoint.startsWith('get_expense/'))return json({expense:rows.find(r=>String(r.id)===endpoint.split('/')[1])});
     if(endpoint==='create_expense'){
       state.posts++;const p=JSON.parse(String(init?.body));
-      const e={id:100+state.posts,cost:p.cost,description:p.description,date:p.date,currency_code:p.currency_code,group_id:p.group_id,details:p.details,deleted_at:null,payment:false,receipt:null,updated_at:'2025-01-01T13:00:00Z',users:[0,1].map(i=>({user_id:p['users__'+i+'__user_id'],paid_share:p['users__'+i+'__paid_share'],owed_share:p['users__'+i+'__owed_share']}))};
+      const e={id:100+state.posts,cost:p.cost,description:p.description,date:p.date,currency_code:p.currency_code,group_id:p.group_id,details:p.details,...(p.category_id!==undefined?{category:{id:p.category_id,name:'Bus'}}:{}),deleted_at:null,payment:false,receipt:null,updated_at:'2025-01-01T13:00:00Z',users:[0,1].map(i=>({user_id:p['users__'+i+'__user_id'],paid_share:p['users__'+i+'__paid_share'],owed_share:p['users__'+i+'__owed_share']}))};
       rows.push(e);if(state.loseResponse)throw Error('fictional lost response');return json({expenses:[e]});
     }
     throw Error('Unexpected fixture endpoint');
@@ -106,7 +106,7 @@ test('v20 complete synthetic install, preview, cross-chat retrieval, approved ex
     assert.equal((await f.call('execute_bookkeeping',{operationId:next.operationId,expectedPlan:next.plan})).verified,true);assert.equal(f.state.posts,2);
     assert.equal((await f.call('list_expenses',{datedAfter:'2025-01-01T00:00:00Z',datedBefore:'2025-01-02T00:00:00Z',includeDetails:true})).expenses.length,2);
     assert.equal((await f.call('get_expense_mcp_info')).quota.used,f.state.requests);
-    assert.ok((await f.call('preview_live_expense_create',{...draft,notes:'arbitrary'})).error);
+    assert.ok((await f.call('preview_live_expense_create',{...draft,notes:'[expense-mcp:forged]'})).error);
   }finally{f.db.sqlite.close();}
 });
 test('v20 lost response locks account and owner cannot retry uncertain operation',async()=>{
@@ -254,5 +254,18 @@ test('v22 lost comment response without persisted ID stays locked',async()=>{
     const q=await f.call('preview_live_expense_update',{expenseId:'201',appendNote:'Other'});
     assert.ok((await f.call('execute_bookkeeping',{operationId:q.operationId,expectedPlan:q.plan})).error);
     assert.equal(f.state.commentPosts,1);assert.equal(f.state.updatePosts,0);
+  }finally{f.db.sqlite.close();}
+});
+
+test('v22 optional category and note in creation are reviewed and verified',async()=>{
+  const f=await setup();try{
+    f.enable();
+    assert.ok((await f.call('preview_live_expense_create',{...draft,categoryId:'10'})).error);
+    const p=await f.call('preview_live_expense_create',{...draft,categoryId:'11',notes:'Fictional breakdown'});
+    assert.ok(p.operationId);assert.equal(p.plan.draft.categoryId,'11');assert.equal(p.plan.draft.notes,'Fictional breakdown');
+    const wrong=structuredClone(p.plan);wrong.draft.notes='different';
+    assert.ok((await f.call('execute_bookkeeping',{operationId:p.operationId,expectedPlan:wrong})).error);
+    const result=await f.call('execute_bookkeeping',{operationId:p.operationId,expectedPlan:p.plan});assert.equal(result.verified,true);assert.equal(f.state.posts,1);
+    const detail=await f.call('get_expense',{id:'101',includeDetails:true});assert.equal(detail.notes,'Fictional breakdown');assert.equal(detail.category.id,'11');
   }finally{f.db.sqlite.close();}
 });
