@@ -1,9 +1,22 @@
-import type { Draft, Expense, ExpenseProvider, Share } from '../domain.ts';
+import type { Draft, Expense, ExpenseProvider, Share, ExpenseActor } from '../domain.ts';
 import type { LoadedReceipt } from '../local-receipt.ts';
 const BASE='https://secure.splitwise.com/api/v3.0/';
 type Obj=Record<string,any>;
 function numericId(s:string,allowZero=false):number {if(!/^\d+$/.test(s)||!Number.isSafeInteger(Number(s))||Number(s)<(allowZero?0:1))throw new Error('Invalid Splitwise ID');return Number(s);}
-function normalize(e:Obj):Expense {if(!e||e.id==null||!Array.isArray(e.users))throw new Error('Unexpected Splitwise expense response');return {id:String(e.id),description:String(e.description),amount:String(e.cost),currency:String(e.currency_code),date:String(e.date),groupId:String(e.group_id??0),notes:String(e.details??''),deleted:!!e.deleted_at,updatedAt:typeof e.updated_at==='string'?e.updated_at:undefined,payment:typeof e.payment==='boolean'?e.payment:undefined,hasReceipt:e.receipt===null?false:e.receipt&&typeof e.receipt==='object'&&'original' in e.receipt?(e.receipt.original===null?false:typeof e.receipt.original==='string'?!!e.receipt.original:undefined):undefined,shares:e.users.map((u:Obj)=>({userId:String(u.user_id??u.user?.id),paid:String(u.paid_share),owed:String(u.owed_share)}))};}
+// Copy only ID and display name; never expose raw user objects or contact data.
+function auditActor(raw:unknown):ExpenseActor|null{
+  if(!raw||typeof raw!=='object'||Array.isArray(raw))return null;
+  const u=raw as Record<string,unknown>;
+  const id=typeof u.id==='string'||typeof u.id==='number'?String(u.id):'';
+  if(!/^[1-9]\d{0,15}$/.test(id)||!Number.isSafeInteger(Number(id)))return null;
+  const name=[u.first_name,u.last_name].filter((v):v is string=>typeof v==='string').map(v=>v.trim()).filter(Boolean).join(' ').slice(0,200);
+  return {id,...(name?{name}:{})};
+}
+function auditTime(raw:unknown):string|null{
+  if(typeof raw!=='string'||!/^\d{4}-\d{2}-\d{2}T/.test(raw)||!Number.isFinite(Date.parse(raw)))return null;
+  return new Date(raw).toISOString();
+}
+function normalize(e:Obj):Expense {if(!e||e.id==null||!Array.isArray(e.users))throw new Error('Unexpected Splitwise expense response');return {id:String(e.id),description:String(e.description),amount:String(e.cost),currency:String(e.currency_code),date:String(e.date),groupId:String(e.group_id??0),notes:String(e.details??''),deleted:!!e.deleted_at,createdBy:auditActor(e.created_by),createdAt:auditTime(e.created_at),updatedBy:auditActor(e.updated_by),updatedAt:typeof e.updated_at==='string'?e.updated_at:undefined,payment:typeof e.payment==='boolean'?e.payment:undefined,hasReceipt:e.receipt===null?false:e.receipt&&typeof e.receipt==='object'&&'original' in e.receipt?(e.receipt.original===null?false:typeof e.receipt.original==='string'?!!e.receipt.original:undefined):undefined,shares:e.users.map((u:Obj)=>({userId:String(u.user_id??u.user?.id),paid:String(u.paid_share),owed:String(u.owed_share)}))};}
 export class SplitwiseProvider implements ExpenseProvider {
   readonly id='splitwise'; private key:string;private request:typeof fetch;
   constructor(key:string,request:typeof fetch=fetch){if(!key)throw new Error('Set SPLITWISE_API_KEY securely');this.key=key;this.request=request;}
