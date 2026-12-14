@@ -4,7 +4,8 @@ export type Draft = { sourceRef: string; description: string; amount: string; cu
 export type ExpenseActor = {id:string;name?:string};
 export type ExpenseCategory = {id:string;name:string};
 export type ExpenseComment = {id:string;expenseId:string;type:string;content:string;createdAt:string|null;deletedAt:string|null;author:ExpenseActor|null};
-export type Expense = Omit<Draft, 'sourceRef'|'notes'|'categoryId'> & { id: string; notes: string; deleted: boolean; category?:ExpenseCategory|null; notesAvailable?:boolean; createdBy?:ExpenseActor|null; createdAt?:string|null; updatedBy?:ExpenseActor|null; updatedAt?:string; payment?:boolean; hasReceipt?:boolean };
+export type Repayment={from:string;to:string;amount:string};
+export type Expense = Omit<Draft, 'sourceRef'|'notes'|'categoryId'> & { id: string; notes: string; deleted: boolean; category?:ExpenseCategory|null; notesAvailable?:boolean; createdBy?:ExpenseActor|null; createdAt?:string|null; updatedBy?:ExpenseActor|null; updatedAt?:string; payment?:boolean; transactionConfirmed?:boolean; repayments?:Repayment[]|null; hasReceipt?:boolean };
 // Explicit allowlist for detailed expense reads. Missing metadata is unknown,
 // not a claim that the payer or the authenticated owner created the record.
 export function expenseAudit(e:Expense){
@@ -20,10 +21,11 @@ export interface ExpenseProvider {
   capabilities(): string[];
   listGroups(): Promise<unknown[]>;
   listFriends(): Promise<unknown[]>;
-  listExpenses(query: {groupId?:string;limit?:number;offset?:number;datedAfter?:string;datedBefore?:string;updatedAfter?:string;updatedBefore?:string}): Promise<Expense[]>;
+  listExpenses(query: {friendId?:string;groupId?:string;limit?:number;offset?:number;datedAfter?:string;datedBefore?:string;updatedAfter?:string;updatedBefore?:string}): Promise<Expense[]>;
   getExpense(id: string): Promise<Expense>;
   createExpense(draft: Draft, marker: string): Promise<string>;
-  updateExpense?(id:string,patch:{description?:string;amount?:string;shares?:Share[];categoryId?:string;notes?:string}):Promise<void>;
+  updateExpense?(id:string,patch:{description?:string;amount?:string;shares?:Share[];categoryId?:string;notes?:string;date?:string;groupId?:string;currency?:string}):Promise<void>;
+  listCurrencies?():Promise<string[]>;
   listCategories?():Promise<{id:string;name:string;subcategories:(ExpenseCategory|null)[]}[]>;
   expenseComments?(id:string):Promise<ExpenseComment[]>;
   createComment?(expenseId:string,content:string):Promise<string>;
