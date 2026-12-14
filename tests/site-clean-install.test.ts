@@ -34,7 +34,8 @@ async function setup(){
     const endpoint=url.pathname.split('/').slice(3).join('/');
     if(endpoint==='get_current_user')return json({user:{id:state.remoteAccount}});
     if(endpoint==='get_friends'||endpoint==='get_friend/2'){const friend={id:2,first_name:'Fictional',last_name:'Friend',email:'private@example.invalid',balance:[{currency_code:'USD',amount:'-4.00'},{currency_code:'EUR',amount:'2.00'}],groups:[{group_id:5,balance:[{currency_code:'USD',amount:'-4.00'}]}]};return json(endpoint==='get_friends'?{friends:[friend]}:{friend});}
-    if(endpoint==='get_groups')return json({groups:[]});
+    if(endpoint==='get_groups')return json({groups:[{id:5,name:'Fictional group',members:[{id:1,first_name:'Fixture'},{id:2,first_name:'Friend'},{id:3,first_name:'Third'}]}]});
+    if(endpoint==='get_currencies')return json({currencies:[{currency_code:'USD'},{currency_code:'EUR'},{currency_code:'JPY'}]});
     if(endpoint==='get_group/5')return json({group:{id:5,name:'Fictional group',simplify_by_default:true,members:[{id:1,first_name:'Fixture',balance:[{currency_code:'USD',amount:'-4.00'}]},{id:2,first_name:'Friend',balance:[{currency_code:'USD',amount:'4.00'}]}],original_debts:[{from:1,to:2,currency_code:'USD',amount:'4.00'}],simplified_debts:[{from:1,to:2,currency_code:'USD',amount:'4.00'}]}});
     if(endpoint==='get_categories')return json({categories:[{id:10,name:'Travel',icon:'private-url',subcategories:[{id:11,name:'Bus'},{id:12,name:'Train'}]}]});
     if(endpoint==='get_notifications')return json({notifications:[{id:50,type:1,created_at:new Date().toISOString(),created_by:2,source:{type:'Expense',id:201,url:'private-url'},content:'<strong>Fixture</strong> edited<br>an expense',image_url:'private-url'}]});
@@ -52,6 +53,8 @@ async function setup(){
       const p=JSON.parse(String(init?.body));
       if(p.details!==undefined)e.details=p.details;
       if(p.category_id!==undefined)e.category={id:p.category_id,name:p.category_id===11?'Bus':'Train'};
+      for(const key of ['description','date','group_id','currency_code','cost'])if(p[key]!==undefined)e[key]=p[key];
+      if(p.users__0__user_id!==undefined){const users=[];for(let i=0;p['users__'+i+'__user_id']!==undefined;i++)users.push({user_id:p['users__'+i+'__user_id'],paid_share:p['users__'+i+'__paid_share'],owed_share:p['users__'+i+'__owed_share']});e.users=users;}
       e.updated_at=new Date().toISOString();return json({expenses:[e]});
     }
     if(endpoint==='get_expenses')return json({expenses:rows.slice(Number(url.searchParams.get('offset')??0),Number(url.searchParams.get('offset')??0)+Number(url.searchParams.get('limit')??20))});
@@ -267,5 +270,76 @@ test('v22 optional category and note in creation are reviewed and verified',asyn
     assert.ok((await f.call('execute_bookkeeping',{operationId:p.operationId,expectedPlan:wrong})).error);
     const result=await f.call('execute_bookkeeping',{operationId:p.operationId,expectedPlan:p.plan});assert.equal(result.verified,true);assert.equal(f.state.posts,1);
     const detail=await f.call('get_expense',{id:'101',includeDetails:true});assert.equal(detail.notes,'Fictional breakdown');assert.equal(detail.category.id,'11');
+  }finally{f.db.sqlite.close();}
+});
+
+test('v23 group, date, currency and participants change through exact approved plan',async()=>{
+  const f=await setup();try{
+    const marker=addMetadataFixture(f);f.enable();
+    assert.ok((await f.call('preview_live_expense_update',{expenseId:'201',currency:'EUR'})).error);
+    assert.ok((await f.call('preview_live_expense_update',{expenseId:'201',groupId:'5'})).error);
+    assert.ok((await f.call('preview_live_expense_update',{expenseId:'201',date:'2099-01-01T00:00:00Z'})).error);
+    const shares=[{userId:'1',paid:'15.00',owed:'7.00'},{userId:'3',paid:'0.00',owed:'8.00'}];
+    const args={expenseId:'201',groupId:'5',currency:'EUR',date:'2025-01-02T12:00:00Z',amount:'15.00',shares};
+    assert.ok((await f.call('preview_live_expense_update',{...args,currency:'GBP'})).error);
+    assert.ok((await f.call('preview_live_expense_update',{...args,shares:[{userId:'2',paid:'15.00',owed:'15.00'}]})).error);
+    assert.ok((await f.call('preview_live_expense_update',{...args,shares:[shares[0],{...shares[1],userId:'99'}]})).error);
+    const p=await f.call('preview_live_expense_update',args);
+    assert.ok(p.operationId);assert.equal(p.plan.before.groupId,'0');assert.equal(p.plan.after.groupId,'5');assert.equal(p.plan.after.currency,'EUR');assert.equal(p.plan.after.date,'2025-01-02T12:00:00.000Z');assert.deepEqual(p.plan.after.shares,shares);
+    assert.equal(p.plan.before.categoryId,'12');assert.equal(f.state.updatePosts,0);
+    const changed=structuredClone(p.plan);changed.patch.groupId='0';
+    assert.ok((await f.call('execute_bookkeeping',{operationId:p.operationId,expectedPlan:changed})).error);
+    const result=await f.call('execute_bookkeeping',{operationId:p.operationId,expectedPlan:p.plan});
+    assert.equal(result.verified,true);assert.equal(f.state.updatePosts,1);
+    assert.equal(f.rows[0].details,'Original note\n'+marker);assert.equal(f.rows[0].group_id,5);assert.equal(f.rows[0].currency_code,'EUR');assert.equal((f.rows[0].users as any[])[1].user_id,3);
+    assert.equal((f.rows[0].category as any).id,12);
+  }finally{f.db.sqlite.close();}
+});
+test('v23 structural change is blocked if destination has an ambiguous duplicate',async()=>{
+  const f=await setup();try{
+    addMetadataFixture(f);f.enable();
+    const shares=[{userId:'1',paid:'12.34',owed:'6.17'},{userId:'2',paid:'0.00',owed:'6.17'}];
+    const p=await f.call('preview_live_expense_update',{expenseId:'201',groupId:'5',amount:'12.34',shares});
+    assert.ok(p.operationId);
+    f.rows.push({...structuredClone(f.rows[0]),id:202,group_id:5,details:'Manual fixture'});
+    const res=await f.call('execute_bookkeeping',{operationId:p.operationId,expectedPlan:p.plan});
+    assert.equal(res.state,'blocked');assert.equal(f.state.updatePosts,0);
+  }finally{f.db.sqlite.close();}
+});
+test('v23 search by friend and settlement history remain read-only and exclude unrelated expenses',async()=>{
+  const f=await setup();try{
+    addMetadataFixture(f);f.enable();
+    f.rows.push({...structuredClone(f.rows[0]),id:202,description:'Fictional settlement',payment:true,transaction_confirmed:false,repayments:[{from:1,to:2,amount:'12.34'}]});
+    f.rows.push({...structuredClone(f.rows[0]),id:203,users:[{user_id:1,paid_share:'12.34',owed_share:'6.17'},{user_id:3,paid_share:'0.00',owed_share:'6.17'}]});
+    const q={friendId:'2',datedAfter:'2025-01-01T00:00:00Z',datedBefore:'2025-01-02T00:00:00Z'};
+    const search=await f.call('search_expenses',q);assert.deepEqual(search.expenses.map((e:any)=>e.id),['201']);
+    const history=await f.call('get_settlement_history',q);
+    assert.deepEqual(history.expenses.map((e:any)=>e.id),['202']);assert.equal(history.expenses[0].transactionConfirmed,false);assert.deepEqual(history.expenses[0].repayments,[{from:'1',to:'2',amount:'12.34'}]);assert.equal(f.state.posts+f.state.updatePosts,0);
+    assert.ok((await f.call('preview_live_expense_update',{expenseId:'202',description:'Forbidden'})).error);
+  }finally{f.db.sqlite.close();}
+});
+test('v23 reports keep currencies and personal share separate, exclude settlements and signal incomplete coverage',async()=>{
+  const f=await setup();try{
+    addMetadataFixture(f);f.enable();
+    f.rows.push({...structuredClone(f.rows[0]),id:202,group_id:5,currency_code:'EUR'});
+    f.rows.push({...structuredClone(f.rows[0]),id:203,payment:true});
+    const q={datedAfter:'2025-01-01T00:00:00Z',datedBefore:'2025-01-02T00:00:00Z'};
+    const report=await f.call('get_spending_report',q);assert.equal(report.complete,true);assert.equal(report.matched,2);assert.equal(report.excludedSettlements,1);
+    assert.deepEqual(report.totals.currencies.map((c:any)=>[c.currency,c.totalExpenseCost,c.ownerOwed,c.ownerPaid]),[['USD','12.34','6.17','12.34'],['EUR','12.34','6.17','12.34']]);
+    const group=await f.call('get_group_expense_summary',{...q,groupId:'5'});assert.equal(group.matched,1);assert.equal(group.totals.categories[0].categoryId,'12');
+    for(let i=0;i<100;i++)f.rows.push({...structuredClone(f.rows[0]),id:400+i});
+    const partial=await f.call('get_spending_report',{...q,maxPages:1});assert.equal(partial.complete,false);assert.equal(partial.scanned,100);assert.equal(f.state.posts+f.state.updatePosts,0);
+  }finally{f.db.sqlite.close();}
+});
+test('v23 receipt verification and itemized split work without API calls',async()=>{
+  const f=await setup();try{
+    const before=f.state.requests;
+    const review=await f.call('review_receipt_items',{currency:'USD',total:'10.01',lines:[{label:'Item',amount:'10.00'}]});
+    assert.equal(review.balanced,false);assert.equal(review.difference,'0.01');
+    const args={currency:'USD',total:'10.01',lines:[{label:'Shared item',amount:'10.01',participants:['1','2']},{label:'Tax',amount:'1.00',participants:['1','2']},{label:'Discount',amount:'-1.00',allocations:[{userId:'2',amount:'-1.00'}]}],paidShares:[{userId:'1',amount:'10.01'}]};
+    const split=await f.call('calculate_itemized_split',args);
+    assert.deepEqual(split.shares,[{userId:'1',paid:'10.01',owed:'5.51'},{userId:'2',paid:'0.00',owed:'4.50'}]);assert.equal(split.approvalRequiredForWrite,true);
+    assert.ok((await f.call('calculate_itemized_split',{...args,total:'10.02'})).error);
+    assert.equal(f.state.requests,before);assert.equal(f.state.posts,0);
   }finally{f.db.sqlite.close();}
 });
