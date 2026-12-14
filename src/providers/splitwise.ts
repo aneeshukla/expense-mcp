@@ -145,6 +145,11 @@ export class SplitwiseProvider implements ExpenseProvider {
     if(c.type!=='User'||c.content!==content||c.deletedAt!==null||!c.author||!c.createdAt)throw Error('Unexpected comment result');
     return c.id;
   }
+  async deleteComment(expenseId:string,commentId:string){
+    const x=await this.call('delete_comment/'+numericId(commentId),undefined,{});
+    const row=commentRow(x.comment,expenseId);
+    if(row.id!==commentId||row.deletedAt===null)throw Error('Comment deletion not confirmed');
+  }
   async deleteExpense(id:string){const x=await this.call(`delete_expense/${numericId(id)}`,undefined,{});if(x.success!==true)throw Error('Deletion not confirmed');}
   async restoreExpense(id:string){const x=await this.call(`undelete_expense/${numericId(id)}`,undefined,{});if(x.success!==true)throw Error('Restoration not confirmed');}
   async attachReceipt(id:string,receipt:LoadedReceipt){
