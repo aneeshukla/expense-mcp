@@ -7,7 +7,7 @@ import {ChatBookkeeping} from './chat-bookkeeping.ts';
 import type {DelegatedWriteHost} from './chat-bookkeeping.ts';
 import {SplitwiseProvider} from '../../src/providers/splitwise.ts';
 import type {Expense,Draft} from '../../src/domain.ts';
-import {cents} from '../../src/domain.ts';
+import {cents,expenseAudit} from '../../src/domain.ts';
 import {migrateTransport,quotaFetch,quotaStatus} from './site-transport.ts';
 
 type Session={owner:string;account:string;connection:string};
@@ -46,7 +46,7 @@ const probe=z.strictObject({code:z.string().regex(/^\d{6}$/)});
 const noArgs=z.strictObject({});
 type Tool={description:string;inputSchema:ReturnType<typeof z.toJSONSchema>;annotations:{readOnlyHint:boolean;destructiveHint:boolean;openWorldHint:boolean};invoke(args:unknown):Promise<unknown>};
 function bounds(a:string,b:string){const lo=Date.parse(a),hi=Date.parse(b);if(!Number.isFinite(lo)||!Number.isFinite(hi)||lo>hi||hi-lo>31*86400000)throw Error('Invalid date window');return {lo,hi};}
-function summary(e:Expense,details=false){return {id:e.id,groupId:e.groupId,amount:e.amount,currency:e.currency,date:e.date,deleted:e.deleted,payment:e.payment,...(details?{description:e.description,participants:e.shares.map(s=>({id:s.userId,paid:s.paid,owed:s.owed}))}:{})};}
+function summary(e:Expense,details=false){return {id:e.id,groupId:e.groupId,amount:e.amount,currency:e.currency,date:e.date,deleted:e.deleted,payment:e.payment,...(details?{...expenseAudit(e),description:e.description,participants:e.shares.map(s=>({id:s.userId,paid:s.paid,owed:s.owed}))}:{})};}
 function preview(p:{id:string;expires:number;plan:unknown}){return {operationId:p.id,expiresAt:new Date(p.expires).toISOString(),plan:p.plan,approval:'Review the exact plan and obtain fresh explicit current-chat approval before execute_bookkeeping.'};}
 export async function migrateSite(b:SiteBindings){
   // Trusted deployment/setup function, not an MCP tool.
@@ -106,7 +106,7 @@ export function createSiteTools(b:SiteBindings):Readonly<Record<string,Tool>>{
     await checkAccount();const rows=await provider.listFriends(),offset=a.offset??0,limit=a.limit??20;
     return {items:rows.slice(offset,offset+limit).map(g=>({id:g.id,...(a.includeNames?{name:g.name}:{})})),nextOffset:offset+limit<rows.length?offset+limit:null,complete:offset+limit>=rows.length};
   });
-  add('get_expense',z.strictObject({id,includeDetails:z.boolean().optional()}),'Read one owner-visible expense.',true,false,true,async(a)=>{await checkAccount();const e=await provider.getExpense(a.id);if(e.id!==a.id)throw Error('Provider ID mismatch');return summary(e,a.includeDetails);});
+  add('get_expense',z.strictObject({id,includeDetails:z.boolean().optional()}),'Read one owner-visible expense. Set includeDetails for description, shares and provider-reported creator/editor IDs, names and timestamps; null means unavailable.',true,false,true,async(a)=>{await checkAccount();const e=await provider.getExpense(a.id);if(e.id!==a.id)throw Error('Provider ID mismatch');return summary(e,a.includeDetails);});
   async function scan(a:z.infer<typeof searchQuery>,maxPages:number){
     const {lo,hi}=bounds(a.datedAfter,a.datedBefore);await checkAccount();
     let offset=a.offset??0,scanned=0;const limit=a.limit??20,found:ReturnType<typeof summary>[]=[],seen=new Set<string>();
@@ -126,8 +126,8 @@ export function createSiteTools(b:SiteBindings):Readonly<Record<string,Tool>>{
     }
     return {expenses:found,scanned,complete:false,nextOffset:offset};
   }
-  add('list_expenses',expenseQuery,'Read bounded expense page, date range at most 31 days. Follow nextOffset; partial coverage is not absence.',true,false,true,a=>scan(a,1));
-  add('search_expenses',searchQuery,'Search up to three provider pages; matching results are not proof of uniqueness.',true,false,true,a=>scan(a,3));
+  add('list_expenses',expenseQuery,'Read bounded expense page, date range at most 31 days. Set includeDetails for creator/editor metadata and shares. Follow nextOffset; partial coverage is not absence.',true,false,true,a=>scan(a,1));
+  add('search_expenses',searchQuery,'Search up to three provider pages; matching results are not proof of uniqueness. Set includeDetails for creator/editor metadata and shares.',true,false,true,a=>scan(a,3));
   add('preview_live_expense_create',draft,'Stage incurred expense using original source reference. No provider write; fresh approval required.',false,false,true,async(a)=>preview(await adapter.previewCreate(a as Draft)));
   add('preview_live_expense_batch_create',z.strictObject({drafts:z.array(draft).length(2)}),'Stage exactly two incurred expenses; no provider write.',false,false,true,async(a)=>preview(await adapter.previewBatch(a.drafts)));
   add('preview_live_expense_update',patch.extend({expenseId:id}),'Stage description or amount and exact shares correction. No provider write.',false,false,true,async(a)=>{const {expenseId,...p}=a;return preview(await adapter.previewExisting(expenseId,'update',p));});
