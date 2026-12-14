@@ -39,7 +39,8 @@ const plan=z.union([
   z.strictObject({version:z.literal(1),kind:z.literal('batch'),drafts:z.array(stagedDraft).length(2)}),
   z.strictObject({version:z.literal(1),kind:z.literal('update'),before:snapshot,after:snapshot,patch}),
   z.strictObject({version:z.literal(1),kind:z.enum(['delete','restore']),before:snapshot,after:snapshot}),
-  z.strictObject({version:z.literal(1),kind:z.literal('comment'),before:snapshot,after:snapshot,content:textField})
+  z.strictObject({version:z.literal(1),kind:z.literal('comment'),before:snapshot,after:snapshot,content:textField}),
+  z.strictObject({version:z.literal(1),kind:z.literal('delete_comment'),before:snapshot,after:snapshot,comment:z.strictObject({id,expenseId:id,type:z.literal('User'),content:z.string().max(1000),createdAt:date,deletedAt:z.null(),author:z.strictObject({id,name:z.string().max(200).optional()})})})
 ]);
 const op=z.strictObject({operationId:uuid});
 const paging={offset:z.number().int().min(0).max(500).optional(),limit:z.number().int().min(1).max(20).optional()};
@@ -224,6 +225,7 @@ export function createSiteTools(b:SiteBindings):Readonly<Record<string,Tool>>{
   add('preview_live_expense_batch_create',z.strictObject({drafts:z.array(draft).length(2)}),'Stage exactly two incurred expenses; no provider write.',false,false,true,async(a)=>preview(await adapter.previewBatch(a.drafts)));
   add('preview_live_expense_update',patch.extend({expenseId:id}),'Stage an exact ordinary expense correction: description, date, group, currency, full amount and all shares, category, append notes or explicitly replace/remove notes while preserving internal markers. No provider write. Group and currency changes require explicit amount and all shares; the owner must remain a participant.',false,false,true,async(a)=>{const {expenseId,...p}=a;return preview(await adapter.previewExisting(expenseId,'update',p));});
   add('preview_expense_comment',z.strictObject({expenseId:id,content:textField}),'Stage a comment on an ordinary expense. Show the exact text and target; fresh explicit current-chat approval and native confirmation required before posting.',false,false,true,async(a)=>preview(await adapter.previewComment(a.expenseId,a.content)));
+  add('preview_delete_expense_comment',z.strictObject({expenseId:id,commentId:id}),'Stage deletion of your own active user comment only. Show exact comment and target; fresh explicit current-chat approval and native confirmation required. Never delete system history.',false,true,true,async(a)=>preview(await adapter.previewDeleteComment(a.expenseId,a.commentId)));
   for(const kind of ['delete','restore'] as const)add('preview_live_expense_'+kind,z.strictObject({expenseId:id}),'Stage '+kind+' of an ordinary expense. No provider write.',false,false,true,async(a)=>preview(await adapter.previewExisting(a.expenseId,kind)));
   add('get_bookkeeping_plan',op,'Read exact staged plan and expiry. Do not execute without fresh explicit current-chat approval. Eligibility advisory only.',true,false,false,a=>chat.getBookkeepingPlan(a.operationId,host));
   add('get_bookkeeping_status',op,'Read existing journal status and persisted verified receipts. Never retry unknown.',true,false,false,async(a)=>{
