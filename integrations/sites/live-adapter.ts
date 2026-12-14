@@ -1,7 +1,7 @@
 // Runtime-independent Site execution adapter. Only the trusted host can construct
 // an instance and invoke approveAndExecute from its authenticated owner review UI.
 // Never register approveAndExecute as an MCP tool. No secrets or host-specific IDs.
-import {prepareCreate,prepareBatch,prepareExisting,prepareComment,appendRawNote,structuralUpdate,matchesBefore,matchesAfter,verifyCreated} from './expense-plans.ts';
+import {prepareCreate,prepareBatch,prepareExisting,prepareComment,appendRawNote,replaceRawNote,structuralUpdate,matchesBefore,matchesAfter,verifyCreated} from './expense-plans.ts';
 import type {Plan,Patch} from './expense-plans.ts';
 import type {Draft,Expense,ExpenseProvider,ExpenseComment} from '../../src/domain.ts';
 import {cents,validate} from '../../src/domain.ts';
@@ -129,7 +129,7 @@ export class SiteExecutionAdapter {
     if(plan.kind==='update'&&structuralUpdate(plan.patch))await this.checkUpdateScope(plan,i);
     if(plan.kind==='update'&&plan.patch.categoryId!==undefined)await this.assertCategory(plan.patch.categoryId);
     const preserved=await retained(current);
-    const preservedAfter=plan.kind==='update'&&plan.patch.appendNote!==undefined?await retained({...current,notes:appendRawNote(current.notes,plan.patch.appendNote)}):undefined;
+    const preservedAfter=plan.kind==='update'&&plan.patch.replaceNote!==undefined?await retained({...current,notes:replaceRawNote(current.notes,plan.patch.replaceNote)}):plan.kind==='update'&&plan.patch.appendNote!==undefined?await retained({...current,notes:appendRawNote(current.notes,plan.patch.appendNote)}):undefined;
     return this.reserve(i,plan,preserved,preservedAfter);
   }
   private async assertCategory(categoryId:string){
@@ -321,8 +321,8 @@ export class SiteExecutionAdapter {
         }else if('before' in plan){
           const target=plan.before.id;item.remoteId=target;
           if(plan.kind==='update'){
-            const {appendNote,...fields}=plan.patch;
-            const providerPatch={...fields,...(appendNote!==undefined?{notes:appendRawNote(currentExpense!.notes,appendNote)}:{})};
+            const {appendNote,replaceNote,...fields}=plan.patch;
+            const providerPatch={...fields,...(replaceNote!==undefined?{notes:replaceRawNote(currentExpense!.notes,replaceNote)}:appendNote!==undefined?{notes:appendRawNote(currentExpense!.notes,appendNote)}:{})};
             await this.dispatch(item,()=>this.provider.updateExpense!(target,providerPatch));
           }
           else if(plan.kind==='delete')await this.dispatch(item,()=>this.provider.deleteExpense!(target));
