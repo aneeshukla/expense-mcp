@@ -60,7 +60,7 @@ const sql=[
 const hash=async(value:string)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))),b=>b.toString(16).padStart(2,'0')).join('');
 const itemsFor=(p:Plan):Draft[]=>p.kind==='create'?[p.draft]:p.kind==='batch'?p.drafts:[];
 function strictlyOrdinary(d:Draft){
-  if(!d||Object.keys(d).some(k=>!['sourceRef','description','amount','currency','date','groupId','shares','notes'].includes(k)))throw Error('Unsupported expense field');
+  if(!d||Object.keys(d).some(k=>!['sourceRef','description','amount','currency','date','groupId','shares','notes','categoryId'].includes(k)))throw Error('Unsupported expense field');
   if(Date.parse(d.date)>Date.now())throw Error('Expense must already have occurred');
 }
 function retained(e:Expense){
@@ -115,11 +115,11 @@ export class SiteExecutionAdapter {
     if(result.some(r=>!r.success))throw Error('Reservation failed');
     return {id,digest,expires,plan};
   }
-  async previewCreate(d:Draft){strictlyOrdinary(d);return this.reserve(await this.verifiedIdentity(),prepareCreate(d),null);}
+  async previewCreate(d:Draft){strictlyOrdinary(d);const i=await this.verifiedIdentity(),plan=prepareCreate(d);if(d.categoryId!==undefined)await this.assertCategory(d.categoryId);return this.reserve(i,plan,null);}
   async previewBatch(ds:Draft[]){
     if(!Array.isArray(ds)||ds.length<1||ds.length>20)throw Error('Invalid batch');
     ds.forEach(strictlyOrdinary);
-    return this.reserve(await this.verifiedIdentity(),prepareBatch(ds),null);
+    const i=await this.verifiedIdentity(),plan=prepareBatch(ds);for(const categoryId of new Set(ds.map(d=>d.categoryId).filter((x):x is string=>x!==undefined)))await this.assertCategory(categoryId);return this.reserve(i,plan,null);
   }
   async previewExisting(id:string,kind:'update'|'delete'|'restore',patch?:Patch){
     if(!validRemoteId(id))throw Error('Invalid target');
@@ -279,7 +279,7 @@ export class SiteExecutionAdapter {
       if(await this.provider.accountId()!==i.account)throw Error('Provider account mismatch');
       for(const item of items){
         active=item;
-        if(drafts.length)await this.eligible(drafts[item.index],i);
+        if(drafts.length){const d=drafts[item.index];if(d.categoryId!==undefined)await this.assertCategory(d.categoryId);await this.eligible(d,i);}
         else{
           if(!('before' in plan))throw Error('Invalid plan');
           const current=await this.provider.getExpense(plan.before.id);currentExpense=current;
