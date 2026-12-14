@@ -41,7 +41,8 @@ export function snapshot(expense:Expense,metadata=false):Snapshot{
 }
 export function structuralUpdate(patch:Patch){return patch.date!==undefined||patch.groupId!==undefined||patch.currency!==undefined||patch.shares!==undefined;}
 export function prepareExisting(expense:Expense,kind:'update'|'delete'|'restore',patch?:Patch):Plan{
-  const metadata=kind==='update'&&(patch?.categoryId!==undefined||patch?.appendNote!==undefined);
+  const changesParticipants=patch?.shares!==undefined&&JSON.stringify(patch.shares.map(s=>s.userId).sort())!==JSON.stringify(expense.shares.map(s=>s.userId).sort());
+  const metadata=kind==='update'&&(patch?.categoryId!==undefined||patch?.appendNote!==undefined||patch?.date!==undefined||patch?.groupId!==undefined||patch?.currency!==undefined||changesParticipants);
   if(metadata&&(expense.notesAvailable!==true||typeof expense.notes!=='string'||expense.category===undefined))throw Error('Expense metadata unavailable');
   const before=snapshot(expense,metadata);
   const after=structuredClone(before);
