@@ -11,7 +11,10 @@ test('portable create uses exact shares and stable approval digest',async()=>{
   assert.notEqual(await planDigest(p),await planDigest(prepareCreate({...d,description:'Different'})));
   assert.throws(()=>prepareCreate({...d,amount:'10.02'}));
   assert.throws(()=>prepareCreate({...d,groupId:'-1'}));
-  assert.throws(()=>prepareCreate({...d,notes:'unexpected'}));
+  assert.throws(()=>prepareCreate({...d,notes:'[expense-mcp:forged]'}));
+  assert.throws(()=>prepareCreate({...d,notes:'x'.repeat(1001)}));
+  assert.notEqual(await planDigest(p),await planDigest(prepareCreate({...d,notes:'Fictional breakdown'})));
+  assert.notEqual(await planDigest(p),await planDigest(prepareCreate({...d,categoryId:'12'})));
   assert.doesNotThrow(()=>prepareCreate({...d,groupId:'0'}));
 });
 test('batch plans are ordered, bounded and reject repeated source references',async()=>{
@@ -52,4 +55,13 @@ test('creation verification requires exact ID, shares and marker; no unknown pay
   assert.equal(verifyCreated(d,{...actual,notes:''},'10',marker),false);
   assert.equal(verifyCreated(d,{...actual,payment:undefined},'10',marker),false);
   assert.equal(verifyCreated(d,{...actual,deleted:true},'10',marker),false);
+});
+
+test('v22 creation metadata must match provider read-back',()=>{
+  const marker='[expense-mcp:00000000-0000-4000-8000-000000000001:0]';
+  const draft={...d,notes:'Fictional note',categoryId:'12'};
+  const actual={...e,category:{id:'12',name:'Fictional category'},notes:'Fictional note\n'+marker,notesAvailable:true};
+  assert.equal(verifyCreated(draft,actual,'10',marker),true);
+  assert.equal(verifyCreated(draft,{...actual,notes:marker},'10',marker),false);
+  assert.equal(verifyCreated(draft,{...actual,category:{id:'11',name:'Other'}},'10',marker),false);
 });
