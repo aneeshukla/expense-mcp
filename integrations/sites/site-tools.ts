@@ -264,7 +264,13 @@ export function createSiteTools(b:SiteBindings):Readonly<Record<string,Tool>>{
     const results=[];for(const p of a.periods){const r=await report({...p,groupId:a.groupId,friendId:a.friendId,maxPages:a.maxPages});results.push({label:p.label,...r});}
     const codes=[...new Set(results.flatMap(r=>r.totals.currencies.map(c=>c.currency)))];
     const series=codes.map(currency=>({currency,points:results.map(r=>({label:r.label,complete:r.complete,ownerOwed:r.complete?r.totals.currencies.find(c=>c.currency===currency)?.ownerOwed??'0.00':null,ownerPaid:r.complete?r.totals.currencies.find(c=>c.currency===currency)?.ownerPaid??'0.00':null}))}));
-    return {complete:results.every(r=>r.complete),periods:results,series,warning:'Plot each currency separately; null means incomplete, not zero.'};
+    const asMinor=(v:string)=>{const [w,f='']=v.split('.');return BigInt(w)*100n+BigInt(f.padEnd(2,'0'));};
+    const decimal=(v:bigint)=>{const a=v<0n?-v:v;return (v<0n?'-':'')+(a/100n)+'.'+(a%100n).toString().padStart(2,'0');};
+    const comparisons=series.flatMap(s=>s.points.slice(1).map((p,i)=>{
+      const prior=s.points[i];const difference=p.ownerOwed!==null&&prior.ownerOwed!==null?asMinor(p.ownerOwed)-asMinor(prior.ownerOwed):null;
+      return {currency:s.currency,from:prior.label,to:p.label,ownerShareChange:difference===null?null:decimal(difference)};
+    }));
+    return {complete:results.every(r=>r.complete),periods:results,series,comparisons,warning:'Plot each currency separately; null means incomplete, not zero. Compare equivalent-length periods for meaningful trends.'};
   });
   add('export_expenses',reportQuery.extend({format:z.enum(['csv','xlsx'])}),'Export complete bounded ordinary expense report into a private CSV or Excel file. Excludes settlement records, notes, internal references and contact data. Refuse incomplete coverage.',true,false,true,async(a)=>{
     const files=await requireFiles();const r=await report(a,true);if(!r.complete||!r.rows)throw Error('Incomplete export coverage');
