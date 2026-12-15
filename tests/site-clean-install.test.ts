@@ -484,3 +484,24 @@ test('v25 unverified receipt read-back retains account lock and reconciles witho
   const recovered=await f.call('reconcile_bookkeeping_outcome',{operationId:p.operationId,observedRemoteId:'201'});assert.equal(recovered.state,'verified');assert.equal(recovered.items[0].attachmentReceipt.sha256,p.plan.image.sha256);assert.equal(f.state.updatePosts,1);
  }finally{f.db.sqlite.close();}
 });
+
+test('v25 receipt replacement blocks if the existing receipt changed after approval preview',async()=>{
+ const f=await setup();try{
+  addMetadataFixture(f);f.enable();
+  f.state.privateFilesVerified=f.state.receiptReadVerified=f.state.receiptUploadVerified=true;
+  f.rows[0].receipt={original:'https://splitwise.s3.amazonaws.com/uploads/expense/receipt/201/fixture.png'};
+  const original=new Uint8Array([137,80,78,71,13,10,26,10,0,0,0,0,0,0,0,0,10]);
+  f.stored.set('201',original);
+  const p=await f.call('preview_attach_expense_receipt',{expenseId:'201',fileId:'fixture_file_id_001'});
+  assert.ok(p.operationId);assert.ok(p.plan.previousSha256);
+  assert.notEqual(p.plan.previousSha256,p.plan.image.sha256);
+  // Simulate an external replacement without changing the expense revision.
+  const external=new Uint8Array([137,80,78,71,13,10,26,10,0,0,0,0,0,0,0,0,11]);
+  f.stored.set('201',external);
+  const result=await f.call('execute_bookkeeping',{operationId:p.operationId,expectedPlan:p.plan});
+  assert.equal(result.state,'blocked');assert.equal(result.verified,false);
+  assert.equal(f.state.updatePosts,0);assert.deepEqual(f.stored.get('201'),external);
+  const status=await f.call('get_bookkeeping_status',{operationId:p.operationId});
+  assert.equal(status.state,'blocked');assert.equal(status.items[0].attachmentReceipt,undefined);
+ }finally{f.db.sqlite.close();}
+});
