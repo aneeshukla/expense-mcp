@@ -17,7 +17,7 @@ export interface SiteBindings {
   // All of these are server-owned settings, never tool args or browser input.
   ownerId:string; accountId:string; connectionId:string; apiKey:string;
   requireAuthenticatedConnection():Promise<Session>;
-  controls():Promise<{readsEnabled:boolean;writesEnabled:boolean;delegationEnabled:boolean;askBeforeWritesVerified:boolean}>;
+  controls():Promise<{readsEnabled:boolean;writesEnabled:boolean;delegationEnabled:boolean;askBeforeWritesVerified:boolean;recurrenceVerified?:boolean;commentDeletionVerified?:boolean}>;
   request?:typeof fetch; // official provider transport; injection for tests only
 }
 const id=z.string().regex(/^[1-9]\d{0,15}$/);
@@ -29,11 +29,12 @@ const currency=z.string().regex(/^[A-Z]{3}$/);
 const share=z.strictObject({userId:id,paid:amount,owed:amount});
 const shares=z.array(share).min(1).max(100);
 const desc=z.string().min(1).max(255);
-const draft=z.strictObject({sourceRef:z.string().min(1).max(256),description:desc,amount,currency,date,groupId:group,shares,categoryId:id.optional(),notes:z.string().max(1000).optional()});
+const repeatInterval=z.enum(['never','weekly','fortnightly','monthly','yearly']);
+const draft=z.strictObject({sourceRef:z.string().min(1).max(256),description:desc,amount,currency,date,groupId:group,shares,categoryId:id.optional(),notes:z.string().max(1000).optional(),repeatInterval:repeatInterval.optional()});
 const stagedDraft=draft;
-const snapshot=z.strictObject({id,description:desc,amount,currency,date,groupId:group,shares,deleted:z.boolean(),updatedAt:date,payment:z.literal(false),categoryId:id.nullable().optional(),notes:z.string().max(2000).optional()});
+const snapshot=z.strictObject({id,description:desc,amount,currency,date,groupId:group,shares,deleted:z.boolean(),updatedAt:date,payment:z.literal(false),categoryId:id.nullable().optional(),notes:z.string().max(2000).optional(),repeatInterval:repeatInterval.optional(),repeats:z.boolean().optional(),nextRepeat:date.nullable().optional(),expenseBundleId:id.nullable().optional()});
 const textField=z.string().min(1).max(1000);
-const patch=z.strictObject({description:desc.optional(),amount:amount.optional(),shares:shares.optional(),categoryId:id.optional(),appendNote:textField.optional(),replaceNote:z.string().max(1000).optional(),date:date.optional(),groupId:group.optional(),currency:currency.optional()});
+const patch=z.strictObject({description:desc.optional(),amount:amount.optional(),shares:shares.optional(),categoryId:id.optional(),appendNote:textField.optional(),replaceNote:z.string().max(1000).optional(),date:date.optional(),groupId:group.optional(),currency:currency.optional(),repeatInterval:repeatInterval.optional()});
 const plan=z.union([
   z.strictObject({version:z.literal(1),kind:z.literal('create'),draft:stagedDraft}),
   z.strictObject({version:z.literal(1),kind:z.literal('batch'),drafts:z.array(stagedDraft).length(2)}),
@@ -74,13 +75,14 @@ export function createSiteTools(b:SiteBindings):Readonly<Record<string,Tool>>{
     return {owner:s.owner,account:s.account};
   };
   const writesEnabled=async()=>{await requireOwner();const c=await b.controls();return c.readsEnabled===true&&c.writesEnabled===true&&c.askBeforeWritesVerified===true;};
-  const host:DelegatedWriteHost={requireOwner,writesEnabled,verifyOwnerReview:async()=>false,ownerDelegationEnabled:async(i)=>{await requireOwner();return i.owner===b.ownerId&&i.account===b.accountId&&(await b.controls()).delegationEnabled===true;}};
+  const host:DelegatedWriteHost={requireOwner,writesEnabled,recurrenceEnabled:async()=>{await requireOwner();return (await b.controls()).recurrenceVerified===true;},commentDeletionEnabled:async()=>{await requireOwner();return (await b.controls()).commentDeletionVerified===true;},verifyOwnerReview:async()=>false,ownerDelegationEnabled:async(i)=>{await requireOwner();return i.owner===b.ownerId&&i.account===b.accountId&&(await b.controls()).delegationEnabled===true;}};
   const transport=quotaFetch(b.db,b.accountId,b.request??fetch);
   // Guard EVERY provider request, including preflight and read-back. A revoked
   // owner cannot dispatch; disabling writes must not prevent read reconciliation.
   const provider=new SplitwiseProvider(b.apiKey||'synthetic-unconfigured',async(input,init)=>{
     await requireOwner();const c=await b.controls();
     if(!b.apiKey||c.readsEnabled!==true)throw Error('Provider access disabled');
+    if(init?.method==='POST'){const url=new URL(String(input));const controls=await b.controls();if(url.pathname.includes('/delete_comment/')&&controls.commentDeletionVerified!==true)throw Error('Comment deletion disabled');if(typeof init.body==='string'&&Object.hasOwn(JSON.parse(init.body),'repeat_interval')&&controls.recurrenceVerified!==true)throw Error('Recurrence disabled');}
     if(init?.method==='POST'&&(!await writesEnabled()||!await host.ownerDelegationEnabled({owner:b.ownerId,account:b.accountId})))throw Error('Provider write disabled');
     return transport(input,init);
   });
@@ -185,6 +187,7 @@ export function createSiteTools(b:SiteBindings):Readonly<Record<string,Tool>>{
   }
   add('search_modified_expenses',auditQuery,'Search ordinary expenses by provider modification timestamp, including old purchase dates and available deleted records; max 31 days. Not a complete historical audit.',true,false,true,a=>auditScan(a));
   add('list_deleted_expenses',auditQuery,'List provider-visible deleted ordinary expenses by modification window; absence is not proof no deletions occurred.',true,false,true,a=>auditScan(a,true));
+  add('get_recurring_expense_settings',z.strictObject({expenseId:id}),'Read provider recurrence interval, series ID and next repeat; null means unknown. Does not start or stop anything.',true,false,true,async(a)=>{await checkAccount();const e=await provider.getExpense(a.expenseId);if(e.id!==a.expenseId||e.deleted||e.payment!==false||!e.shares.some(s=>s.userId===b.accountId))throw Error('Expense unavailable');return {expenseId:e.id,repeatInterval:e.repeatInterval??null,repeats:e.repeats??null,nextRepeat:e.nextRepeat??null,expenseBundleId:e.expenseBundleId??null};});
   add('get_expense_receipt_status',z.strictObject({expenseId:id}),'Check whether an owner-participating expense has a receipt. No receipt image, URL, upload or external fetch.',true,false,true,async(a)=>{
     await checkAccount();const e=await provider.getExpense(a.expenseId);
     if(e.id!==a.expenseId||e.payment!==false||e.deleted||!e.shares.some(s=>s.userId===b.accountId))throw Error('Expense unavailable');
