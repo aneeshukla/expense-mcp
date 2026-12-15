@@ -36,13 +36,14 @@ function entry(d:Pick<Draft,'description'|'amount'|'currency'|'date'|'groupId'|'
 }
 export function confirmationForm(plan:Plan,names:Readonly<Record<string,string>>={}):ConfirmationForm{
   let detail:string;
-  const draftMetadata=(d:Draft)=>(d.categoryId===undefined?'':'\nCategory ID: '+d.categoryId)+(d.notes?'\nNote: '+q(d.notes):'');
+  const draftMetadata=(d:Draft)=>(d.repeatInterval===undefined?'':'\nSplitwise automatic recurrence: '+d.repeatInterval)+(d.categoryId===undefined?'':'\nCategory ID: '+d.categoryId)+(d.notes?'\nNote: '+q(d.notes):'');
   if(plan.kind==='create')detail='ADD EXPENSE\n'+entry(plan.draft,names)+draftMetadata(plan.draft);
   else if(plan.kind==='batch')detail='ADD '+plan.drafts.length+' EXPENSES\n'+plan.drafts.map((d,i)=>'Expense '+(i+1)+'\n'+entry(d,names)+draftMetadata(d)).join('\n\n');
   else if(plan.kind==='comment')detail='ADD COMMENT TO EXPENSE '+plan.before.id+'\n'+entry(plan.before,names)+'\nComment: '+q(plan.content);
   else if(plan.kind==='delete_comment')detail='DELETE OWN COMMENT '+plan.comment.id+' FROM EXPENSE '+plan.before.id+'\n'+entry(plan.before,names)+'\nComment: '+q(plan.comment.content);
   else detail=plan.kind.toUpperCase()+' EXPENSE '+plan.before.id+'\nBefore ('+(plan.before.deleted?'deleted':'active')+'):\n'+entry(plan.before,names)+'\nAfter ('+(plan.after.deleted?'deleted':'active')+'):\n'+entry(plan.after,names);
   if(plan.kind==='update'&&plan.before.notes!==undefined)detail+='\nBefore category: '+(plan.before.categoryId??'unavailable')+'\nBefore notes: '+q(plan.before.notes)+'\nAfter category: '+(plan.after.categoryId??'unavailable')+'\nAfter notes: '+q(plan.after.notes??'');
+  if(plan.kind==='update'&&plan.patch.repeatInterval!==undefined)detail+='\nBefore recurrence: '+plan.before.repeatInterval+'; next repeat: '+(plan.before.nextRepeat??'none')+'\nAfter recurrence: '+plan.after.repeatInterval+'; Splitwise controls future repeats.';
   return {mode:'form',message:'Confirm bookkeeping in Splitwise. No payment or transfer will be made.\n\n'+detail,requestedSchema:{type:'object',properties:{confirm:{type:'boolean',title:'Approve this exact expense change',description:'Confirm these are already-incurred ordinary expenses and the displayed change is correct.'}},required:['confirm']}};
 }
 function accepted(response:unknown):boolean{
@@ -75,6 +76,8 @@ export class InChatConfirmation {
     const scoped:Host={
       requireOwner:()=>host.requireOwner(),
       writesEnabled:()=>host.writesEnabled(),
+      recurrenceEnabled:()=>host.recurrenceEnabled?.()??Promise.resolve(false),
+      commentDeletionEnabled:()=>host.commentDeletionEnabled?.()??Promise.resolve(true),
       verifyOwnerReview:async(r,i)=>{
         if(consumed||!same(i,identity)||r.id!==review.id||r.digest!==review.digest||r.expires!==review.expires||Date.now()>=review.expires)return false;
         consumed=true;return true;
