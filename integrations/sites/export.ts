@@ -21,9 +21,9 @@ function zip(files:Record<string,string>){
 }
 export function xlsxBytes(rows:string[][]){
   if(rows.length>501||rows.some(r=>r.length>26))throw Error('Export exceeds bounds');
-  // All cells are explicit inline strings; decimal money is exact text, never
-  // a floating point or executable formula. Excel can import as numeric if desired.
-  const data=rows.map((r,i)=>'<row r="'+(i+1)+'">'+r.map((v,j)=>'<c r="'+String.fromCharCode(65+j)+(i+1)+'" t="inlineStr"><is><t xml:space="preserve">'+xml(v)+'</t></is></c>').join('')+'</row>').join('');
+  // Currency columns are decimal numeric cells (at most 14 significant digits);
+  // all IDs and descriptive data remain explicit inline strings, never formulas.
+  const data=rows.map((r,i)=>'<row r="'+(i+1)+'">'+r.map((v,j)=>{const address=String.fromCharCode(65+j)+(i+1);if(i>0&&j>=6&&j<=8&&/^\d{1,12}(\.\d{1,2})?$/.test(v))return '<c r="'+address+'" t="n"><v>'+v+'</v></c>';return '<c r="'+address+'" t="inlineStr"><is><t xml:space="preserve">'+xml(v)+'</t></is></c>';}).join('')+'</row>').join('');
   const ns='http://schemas.openxmlformats.org/spreadsheetml/2006/main',rel='http://schemas.openxmlformats.org/officeDocument/2006/relationships',pkg='http://schemas.openxmlformats.org/package/2006/relationships';
   return zip({
     '[Content_Types].xml':'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
