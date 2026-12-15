@@ -28,9 +28,11 @@ const json=(v:unknown,status=200)=>new Response(JSON.stringify(v),{status,header
 const draft={sourceRef:'gmail:fictional-message-1',description:'Fictional lunch',amount:'12.34',currency:'USD',date:'2025-01-01T12:00:00.000Z',groupId:'0',shares:[{userId:'1',paid:'12.34',owed:'6.17'},{userId:'2',paid:'0.00',owed:'6.17'}]};
 async function setup(){
   const db=new TestDatabase(),rows:Record<string,unknown>[]=[],comments:Record<string,unknown>[]=[];
-  const state={owner:'fixture-owner',account:'1',connection:'fixture-connection',readsEnabled:false,writesEnabled:false,delegationEnabled:false,askBeforeWritesVerified:false,requests:0,posts:0,loseResponse:false,remoteAccount:'1',commentPosts:0,updatePosts:0,loseCommentResponse:false,failCommentRead:false};
+  let uploadBytes=new Uint8Array([137,80,78,71,13,10,26,10,0,0,0,0,0,0,0,0,1]);const stored=new Map<string,Uint8Array>();const delivered:{filename:string;mimeType:string;bytes:Uint8Array}[]=[];
+  const state={privateFilesVerified:false,receiptReadVerified:false,receiptUploadVerified:false,recurrenceVerified:false,commentDeletionVerified:false,owner:'fixture-owner',account:'1',connection:'fixture-connection',readsEnabled:false,writesEnabled:false,delegationEnabled:false,askBeforeWritesVerified:false,requests:0,posts:0,loseResponse:false,remoteAccount:'1',commentPosts:0,updatePosts:0,loseCommentResponse:false,failCommentRead:false};
   const request:typeof fetch=async(input,init)=>{
     const url=new URL(String(input));state.requests++;
+    if(url.origin==='https://splitwise.s3.amazonaws.com'){assert.equal(new Headers(init?.headers).has('Authorization'),false);assert.equal(init?.credentials,'omit');const bytes=stored.get(url.pathname.split('/')[4]);return bytes?new Response(bytes,{headers:{'Content-Type':'image/png'}}):new Response('',{status:404});}
     const endpoint=url.pathname.split('/').slice(3).join('/');
     if(endpoint==='get_current_user')return json({user:{id:state.remoteAccount}});
     if(endpoint==='get_friends'||endpoint==='get_friend/2'){const friend={id:2,first_name:'Fictional',last_name:'Friend',email:'private@example.invalid',balance:[{currency_code:'USD',amount:'-4.00'},{currency_code:'EUR',amount:'2.00'}],groups:[{group_id:5,balance:[{currency_code:'USD',amount:'-4.00'}]}]};return json(endpoint==='get_friends'?{friends:[friend]}:{friend});}
@@ -54,7 +56,9 @@ async function setup(){
     }
     if(endpoint.startsWith('update_expense/')){
       state.updatePosts++;const e=rows.find(r=>String(r.id)===endpoint.split('/')[1]);if(!e)throw Error('fixture expense missing');
+      if(init?.body instanceof FormData){const file=init.body.get('receipt');assert.ok(file instanceof Blob);stored.set(String(e.id),new Uint8Array(await file.arrayBuffer()));e.receipt={original:'https://splitwise.s3.amazonaws.com/uploads/expense/receipt/'+e.id+'/fixture.png'};e.updated_at=new Date().toISOString();return json({expenses:[e]});}
       const p=JSON.parse(String(init?.body));
+      if(p.repeat_interval!==undefined){e.repeat_interval=p.repeat_interval;e.repeats=p.repeat_interval!=='never';e.next_repeat=e.repeats?new Date(Date.now()+86400000).toISOString():null;e.expense_bundle_id=e.repeats?991:null;}
       if(p.details!==undefined)e.details=p.details;
       if(p.category_id!==undefined)e.category={id:p.category_id,name:p.category_id===11?'Bus':'Train'};
       for(const key of ['description','date','group_id','currency_code','cost'])if(p[key]!==undefined)e[key]=p[key];
@@ -66,20 +70,21 @@ async function setup(){
     if(endpoint==='create_expense'){
       state.posts++;const p=JSON.parse(String(init?.body));
       const e={id:100+state.posts,cost:p.cost,description:p.description,date:p.date,currency_code:p.currency_code,group_id:p.group_id,details:p.details,...(p.category_id!==undefined?{category:{id:p.category_id,name:'Bus'}}:{}),deleted_at:null,payment:false,receipt:null,updated_at:'2025-01-01T13:00:00Z',users:[0,1].map(i=>({user_id:p['users__'+i+'__user_id'],paid_share:p['users__'+i+'__paid_share'],owed_share:p['users__'+i+'__owed_share']}))};
+      if(p.repeat_interval!==undefined)Object.assign(e,{repeat_interval:p.repeat_interval,repeats:p.repeat_interval!=='never',next_repeat:p.repeat_interval!=='never'?new Date(Date.now()+86400000).toISOString():null,expense_bundle_id:p.repeat_interval!=='never'?992:null});
       rows.push(e);if(state.loseResponse)throw Error('fictional lost response');return json({expenses:[e]});
     }
     throw Error('Unexpected fixture endpoint');
   };
-  const b:SiteBindings={db,ownerId:'fixture-owner',accountId:'1',connectionId:'fixture-connection',apiKey:'synthetic-not-a-secret',requireAuthenticatedConnection:async()=>({owner:state.owner,account:state.account,connection:state.connection}),controls:async()=>({readsEnabled:state.readsEnabled,writesEnabled:state.writesEnabled,delegationEnabled:state.delegationEnabled,askBeforeWritesVerified:state.askBeforeWritesVerified}),request};
+  const b:SiteBindings={db,ownerId:'fixture-owner',accountId:'1',connectionId:'fixture-connection',apiKey:'synthetic-not-a-secret',requireAuthenticatedConnection:async()=>({owner:state.owner,account:state.account,connection:state.connection}),controls:async()=>({readsEnabled:state.readsEnabled,writesEnabled:state.writesEnabled,delegationEnabled:state.delegationEnabled,askBeforeWritesVerified:state.askBeforeWritesVerified,privateFilesVerified:state.privateFilesVerified,receiptReadVerified:state.receiptReadVerified,receiptUploadVerified:state.receiptUploadVerified,recurrenceVerified:state.recurrenceVerified,commentDeletionVerified:state.commentDeletionVerified}),request,receiptRequest:request,files:{loadUpload:async(a)=>{assert.equal(a.owner,'fixture-owner');assert.equal(a.account,'1');assert.equal(a.expenseId,'201');assert.equal(a.fileId,'fixture_file_id_001');return new Uint8Array(uploadBytes);},deliver:async(a)=>{assert.equal(a.owner,'fixture-owner');assert.equal(a.account,'1');delivered.push({filename:a.filename,mimeType:a.mimeType,bytes:new Uint8Array(a.bytes)});return {fileId:'fixture_delivery_001'};}}};
   await migrateSite(b);await migrateSite(b);
   const tools=createSiteTools(b);
   const call=async(name:string,args:unknown={})=>await tools[name].invoke(args) as any;
   const enable=()=>{state.readsEnabled=true;state.writesEnabled=true;state.delegationEnabled=true;state.askBeforeWritesVerified=true;};
-  return {db,state,b,tools,call,enable,rows,comments};
+  return {db,state,b,tools,call,enable,rows,comments,stored,delivered,setUpload:(bytes:Uint8Array)=>{uploadBytes=bytes;}};
 }
 test('v20 fresh install defaults controlled by trusted owner; no provider dispatch until enabled',async()=>{
   const f=await setup();try{
-    const info=await f.call('get_expense_mcp_info');assert.equal(info.version,'20.0-beta.1');assert.equal(info.quota.used,0);
+    const info=await f.call('get_expense_mcp_info');assert.equal(info.version,'25.0-beta.1');assert.equal(info.quota.used,0);
     assert.ok((await f.call('check_splitwise_connection')).error);assert.equal(f.state.requests,0);
     assert.equal((await f.call('get_confirmation_probe_status',{code:'123456'})).executed,false);
     assert.equal((await f.call('run_confirmation_probe',{code:'123456'})).executed,true);
@@ -383,6 +388,8 @@ test('v24 own comment deletion requires exact approval and a tombstone read-back
     assert.ok((await f.call('preview_delete_expense_comment',{expenseId:'201',commentId:'250'})).error);
     const post=await f.call('preview_expense_comment',{expenseId:'201',content:'Fictional comment'});
     assert.equal((await f.call('execute_bookkeeping',{operationId:post.operationId,expectedPlan:post.plan})).verified,true);
+    assert.ok((await f.call('preview_delete_expense_comment',{expenseId:'201',commentId:'301'})).error);
+    f.state.commentDeletionVerified=true;
     const p=await f.call('preview_delete_expense_comment',{expenseId:'201',commentId:'301'});
     assert.ok(p.operationId);assert.equal(p.plan.comment.content,'Fictional comment');assert.equal(f.state.commentPosts,1);
     const wrong=structuredClone(p.plan);wrong.comment.content='Changed';
@@ -391,4 +398,72 @@ test('v24 own comment deletion requires exact approval and a tombstone read-back
     assert.ok((await f.call('preview_delete_expense_comment',{expenseId:'201',commentId:'301'})).error);
     assert.equal((await f.call('get_expense_comments',{expenseId:'201'})).items.length,1);
   }finally{f.db.sqlite.close();}
+});
+
+test('v25 private presets use revision CAS, scope and exact weighted rounding, never submit expenses',async()=>{
+ const f=await setup();try{
+  f.enable();const s=await f.call('list_expense_presets');
+  const preset={name:'Fictional household',groupId:'0',currency:'USD',description:'Groceries',rules:[{userId:'1',weight:2},{userId:'2',weight:1}]};
+  const saved=await f.call('save_expense_preset',{expectedRevision:s.revision,preset});
+  assert.equal(saved.items.length,1);
+  assert.ok((await f.call('save_expense_preset',{expectedRevision:s.revision,preset})).error);
+  const q={name:preset.name,revision:saved.items[0].revision,amount:'10.00',paidShares:[{userId:'1',amount:'10.00'}],sourceRef:'gmail:fictional-preset',date:'2025-01-01T00:00:00Z'};
+  const p=await f.call('apply_expense_preset',q);
+  assert.deepEqual(p.draft.shares,[{userId:'1',paid:'10.00',owed:'6.67'},{userId:'2',paid:'0.00',owed:'3.33'}]);
+  assert.ok((await f.call('apply_expense_preset',{...q,revision:s.revision})).error);
+  f.state.owner='wrong';assert.ok((await f.call('list_expense_presets')).error);f.state.owner='fixture-owner';
+  assert.equal(f.state.posts+f.state.updatePosts,0);
+  assert.equal((await f.call('save_expense_preset',{expectedRevision:saved.revision,removeName:preset.name})).items.length,0);
+ }finally{f.db.sqlite.close();}
+});
+test('v25 recurring configuration requires trusted gate and exact reviewed plan',async()=>{
+ const f=await setup();try{
+  addMetadataFixture(f);f.enable();Object.assign(f.rows[0],{repeat_interval:'never',repeats:false,next_repeat:null,expense_bundle_id:null});
+  assert.equal((await f.call('get_recurring_expense_settings',{expenseId:'201'})).repeatInterval,'never');
+  assert.ok((await f.call('preview_recurring_expense_change',{expenseId:'201',repeatInterval:'monthly'})).error);
+  f.state.recurrenceVerified=true;
+  const p=await f.call('preview_recurring_expense_change',{expenseId:'201',repeatInterval:'monthly'});assert.ok(p.operationId);
+  assert.equal((await f.call('execute_bookkeeping',{operationId:p.operationId,expectedPlan:p.plan})).verified,true);
+  assert.equal((await f.call('get_recurring_expense_settings',{expenseId:'201'})).repeatInterval,'monthly');
+  assert.ok((await f.call('preview_live_expense_update',{expenseId:'201',description:'Do not implicitly change series'})).error);
+  const stop=await f.call('preview_recurring_expense_change',{expenseId:'201',repeatInterval:'never'});assert.ok(stop.operationId);
+  assert.equal((await f.call('execute_bookkeeping',{operationId:stop.operationId,expectedPlan:stop.plan})).verified,true);
+  assert.equal((await f.call('get_recurring_expense_settings',{expenseId:'201'})).repeats,false);
+  const c=await f.call('preview_live_expense_create',{...draft,repeatInterval:'weekly'});assert.ok(c.operationId);
+  f.state.recurrenceVerified=false;assert.equal((await f.call('execute_bookkeeping',{operationId:c.operationId,expectedPlan:c.plan})).state,'blocked');assert.equal(f.state.posts,0);
+  f.state.recurrenceVerified=true;const next=await f.call('preview_live_expense_create',{...draft,repeatInterval:'weekly'});assert.ok(next.operationId);assert.equal((await f.call('execute_bookkeeping',{operationId:next.operationId,expectedPlan:next.plan})).verified,true);
+ }finally{f.db.sqlite.close();}
+});
+test('v25 receipt upload and replacement bind selected bytes and private delivery',async()=>{
+ const f=await setup();try{
+  addMetadataFixture(f);f.enable();const args={expenseId:'201',fileId:'fixture_file_id_001'};
+  assert.ok((await f.call('preview_attach_expense_receipt',args)).error);
+  f.state.privateFilesVerified=f.state.receiptReadVerified=f.state.receiptUploadVerified=true;
+  const p=await f.call('preview_attach_expense_receipt',args);assert.ok(p.operationId);assert.equal(p.plan.previousSha256,null);
+  f.setUpload(new Uint8Array([137,80,78,71,13,10,26,10,0,0,0,0,0,0,0,0,2]));
+  assert.equal((await f.call('execute_bookkeeping',{operationId:p.operationId,expectedPlan:p.plan})).state,'blocked');assert.equal(f.state.updatePosts,0);
+  const q=await f.call('preview_attach_expense_receipt',args);assert.ok(q.operationId);
+  const result=await f.call('execute_bookkeeping',{operationId:q.operationId,expectedPlan:q.plan});assert.equal(result.verified,true);assert.equal(result.items[0].attachmentReceipt.sha256,q.plan.image.sha256);
+  const image=await f.call('retrieve_expense_receipt',{expenseId:'201'});assert.equal(image.fileId,'fixture_delivery_001');assert.equal(image.meta.sha256,q.plan.image.sha256);assert.ok(!JSON.stringify(image).includes('amazonaws'));
+  f.setUpload(new Uint8Array([137,80,78,71,13,10,26,10,0,0,0,0,0,0,0,0,3]));
+  const replace=await f.call('preview_attach_expense_receipt',args);assert.equal(replace.plan.previousSha256,q.plan.image.sha256);
+  assert.equal((await f.call('execute_bookkeeping',{operationId:replace.operationId,expectedPlan:replace.plan})).verified,true);
+  assert.equal(f.state.updatePosts,2);
+  f.rows[0].receipt={original:'https://example.invalid/uploads/expense/receipt/201/fixture.png'};
+  assert.ok((await f.call('retrieve_expense_receipt',{expenseId:'201'})).error);
+ }finally{f.db.sqlite.close();}
+});
+test('v25 historical periods and private CSV/XLSX export exclude settlements and refuse incomplete scopes',async()=>{
+ const f=await setup();try{
+  addMetadataFixture(f);f.enable();f.state.privateFilesVerified=true;f.rows[0].description='=HYPERLINK("fixture")';
+  f.rows.push({...structuredClone(f.rows[0]),id:202,date:'2025-02-01T12:00:00Z',payment:false});
+  const jan={label:'Jan',datedAfter:'2025-01-01T00:00:00Z',datedBefore:'2025-01-31T23:59:59Z'},feb={label:'Feb',datedAfter:'2025-02-01T00:00:00Z',datedBefore:'2025-02-28T23:59:59Z'};
+  const report=await f.call('get_spending_trends',{periods:[jan,feb]});assert.equal(report.complete,true);assert.deepEqual(report.series[0].points.map((p:any)=>p.ownerOwed),['6.17','6.17']);
+  assert.ok((await f.call('get_spending_trends',{periods:[jan,jan]})).error);
+  const {label,...q}=jan;const csv=await f.call('export_expenses',{...q,format:'csv'});assert.equal(csv.rows,1);assert.ok(new TextDecoder().decode(f.delivered[0].bytes).includes("'=HYPERLINK"));
+  assert.equal((await f.call('export_expenses',{...q,format:'xlsx'})).filename,'expenses.xlsx');
+  assert.deepEqual([...f.delivered[1].bytes.slice(0,4)],[80,75,3,4]);
+  for(let i=0;i<100;i++)f.rows.push({...structuredClone(f.rows[0]),id:500+i});
+  assert.ok((await f.call('export_expenses',{...q,format:'csv',maxPages:1})).error);assert.equal(f.delivered.length,2);
+ }finally{f.db.sqlite.close();}
 });
