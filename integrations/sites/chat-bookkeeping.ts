@@ -6,7 +6,7 @@ import {SiteExecutionAdapter} from './live-adapter.ts';
 import type {Database,Host} from './live-adapter.ts';
 import {prepareCreate,prepareBatch,planDigest} from './expense-plans.ts';
 import type {Plan} from './expense-plans.ts';
-import type {Draft,Expense,ExpenseProvider,ExpenseComment} from '../../src/domain.ts';
+import type {Draft,Expense,ExpenseProvider,ExpenseComment,ReceiptImageMeta} from '../../src/domain.ts';
 import {validate} from '../../src/domain.ts';
 
 type Identity=Awaited<ReturnType<Host['requireOwner']>>;
@@ -25,7 +25,7 @@ export interface DelegatedWriteHost extends Host {
   ownerDelegationEnabled(identity:Identity):Promise<boolean>;
 }
 export type Receipt={expenseId:string;description:string;amount:string;currency:string;date:string;groupId:string;deleted:boolean;shares:{userId:string;paid:string;owed:string}[]};
-export type ChatResult={operationId:string;state:string;verified:boolean;items:{index:number;state:string;receipt?:Receipt;commentReceipt?:ExpenseComment;remoteId?:string;failureCode?:string;duplicateCandidateId?:string;retryable?:boolean}[];message:string};
+export type ChatResult={operationId:string;state:string;verified:boolean;items:{index:number;state:string;receipt?:Receipt;commentReceipt?:ExpenseComment;attachmentReceipt?:ReceiptImageMeta;remoteId?:string;failureCode?:string;duplicateCandidateId?:string;retryable?:boolean}[];message:string};
 
 function receipt(e:Expense):Receipt{
   if(e.payment!==false||typeof e.deleted!=='boolean'||!e.id)throw Error('Unverified expense');
@@ -46,6 +46,7 @@ function result(s:Status,actual:Map<string,Expense>):ChatResult{
       failureCode:i.failureCode,duplicateCandidateId:i.duplicateCandidateId,
       retryable:['blocked','partial'].includes(s.state)&&i.state==='pending'&&!i.remoteId&&i.failureCode!=='possible_duplicate'&&i.failureCode!=='duplicate_source'};
     // Never display a requested draft or pre-write snapshot as the actual result.
+    if(i.state==='verified'&&i.attachmentReceipt)item.attachmentReceipt=i.attachmentReceipt;
     if(i.state==='verified'&&i.commentReceipt)item.commentReceipt=i.commentReceipt;
     else if(i.state==='verified'&&i.remoteId&&actual.has(i.remoteId)){
       try{item.receipt=receipt(actual.get(i.remoteId)!);}catch{/* Missing receipt is not fabricated. */}
@@ -118,6 +119,7 @@ export class ChatBookkeeping {
       requireOwner:()=>this.host.requireOwner(),
       writesEnabled:permitted,
       recurrenceEnabled:()=>this.host.recurrenceEnabled?.()??Promise.resolve(false),
+      receiptUploadEnabled:()=>this.host.receiptUploadEnabled?.()??Promise.resolve(false),
       commentDeletionEnabled:()=>this.host.commentDeletionEnabled?.()??Promise.resolve(true),
       verifyOwnerReview:async()=>false // Never fabricate a human review.
     };
@@ -179,6 +181,7 @@ export function renderReviewSummary(plan:Plan,names:Readonly<Record<string,strin
   if(plan.kind==='batch')return plan.drafts.map((d,i)=>entry(d,'Add expense '+(i+1))+draftMetadata(d)).join('');
   if(plan.kind==='comment')return entry(plan.before,'Add comment to expense '+plan.before.id)+'<p>'+esc(plan.content)+'</p>';
   if(plan.kind==='delete_comment')return entry(plan.before,'Delete own comment '+plan.comment.id+' from expense '+plan.before.id)+'<p>'+esc(plan.comment.content)+'</p>';
+  if(plan.kind==='attach_receipt')return entry(plan.before,(plan.previousSha256?'Replace':'Attach')+' receipt on expense '+plan.before.id)+'<p>'+esc(plan.image.filename)+' — '+esc(plan.image.size)+' bytes; SHA-256 '+esc(plan.image.sha256)+'; previous SHA-256 '+esc(plan.previousSha256??'none')+'</p>';
   const metadata=(s:typeof plan.before)=>s.notes===undefined?'':'<p>Category ID: '+esc(s.categoryId??'unavailable')+'</p><pre>'+esc(s.notes)+'</pre>';
   return entry(plan.before,'Before — '+(plan.before.deleted?'deleted':'active'))+metadata(plan.before)+recurrence(plan.before)+entry(plan.after,'After — '+(plan.after.deleted?'deleted':'active'))+metadata(plan.after)+recurrence(plan.after);
 }
