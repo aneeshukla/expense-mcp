@@ -11,7 +11,7 @@ export async function migrateTransport(db:Database){
   ]);
   if(result.some(x=>!x.success))throw Error('Quota migration failed');
 }
-export function quotaFetch(db:Database,account:string,request:typeof fetch=fetch,now:()=>number=Date.now):typeof fetch{
+export function quotaFetch(db:Database,account:string,request:typeof fetch=fetch,now:()=>number=Date.now,receiptStorage=false):typeof fetch{
   return async(input,init)=>{
     const url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url);
     const method=(init?.method??'GET').toUpperCase();
@@ -19,8 +19,8 @@ export function quotaFetch(db:Database,account:string,request:typeof fetch=fetch
     // externally supplied URLs, redirects, payments or attachment upload.
     const allowedGet=/^\/api\/v3\.0\/(get_current_user|get_groups|get_friends|get_notifications|get_categories|get_currencies|get_comments|get_friend\/[1-9]\d*|get_group\/[1-9]\d*|get_expenses|get_expense\/[1-9]\d*)$/;
     const allowedPost=/^\/api\/v3\.0\/(create_expense|create_comment|delete_comment\/[1-9]\d*|(?:update_expense|delete_expense|undelete_expense)\/[1-9]\d*)$/;
-    if(url.origin!=='https://secure.splitwise.com'||url.username||url.password||url.hash||
-      !(method==='GET'&&allowedGet.test(url.pathname)||method==='POST'&&allowedPost.test(url.pathname)))throw Error('Provider endpoint unavailable');
+    const storage=receiptStorage&&method==='GET'&&url.origin==='https://splitwise.s3.amazonaws.com'&&/^\/uploads\/expense\/receipt\/[1-9]\d{0,15}\/[A-Za-z0-9_.-]+$/.test(url.pathname)&&!init?.body&&!new Headers(init?.headers).has('authorization')&&!new Headers(init?.headers).has('cookie');
+    if(url.username||url.password||url.hash||!(receiptStorage?storage:url.origin==='https://secure.splitwise.com'&&(method==='GET'&&allowedGet.test(url.pathname)||method==='POST'&&allowedPost.test(url.pathname))))throw Error('Provider endpoint unavailable');
     const ts=now(),day=new Date(ts).toISOString().slice(0,10);
     let permitted=false;
     try{
@@ -31,7 +31,7 @@ export function quotaFetch(db:Database,account:string,request:typeof fetch=fetch
       permitted=claim.success&&claim.meta.changes===1;
     }catch{/* fail closed before network dispatch */}
     if(!permitted){if(method==='POST')throw new ConfirmedWriteNotApplied();throw Error('Provider request budget unavailable');}
-    const res=await request(url,{...init,method,redirect:'error'});
+    const res=await request(url,{...init,method,redirect:'error',...(receiptStorage?{credentials:'omit' as const}:{})});
     if(res.status===429){
       const raw=res.headers.get('retry-after')??'';
       const delay=/^\d+$/.test(raw)?Number(raw)*1000:Date.parse(raw)-ts;
