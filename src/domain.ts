@@ -1,3 +1,5 @@
+export type ReceiptImageMeta={sha256:string;size:number;mimeType:'image/png'|'image/jpeg';filename:'receipt.png'|'receipt.jpg'};
+export type ReceiptImage={meta:ReceiptImageMeta;bytes:Uint8Array};
 export type Share = { userId: string; paid: string; owed: string };
 export type RepeatInterval='never'|'weekly'|'fortnightly'|'monthly'|'yearly';
 export function isRepeatInterval(v:unknown):v is RepeatInterval{return typeof v==='string'&&['never','weekly','fortnightly','monthly','yearly'].includes(v);}
@@ -34,6 +36,9 @@ export interface ExpenseProvider {
   deleteComment?(expenseId:string,commentId:string):Promise<void>;
   deleteExpense?(id:string):Promise<void>;
   restoreExpense?(id:string):Promise<void>;
+  readReceiptImage?(expenseId:string,account:string):Promise<ReceiptImage|null>;
+  loadReceiptInput?(expenseId:string,fileId:string,account:string):Promise<ReceiptImage>;
+  attachReceiptImage?(expenseId:string,image:ReceiptImage):Promise<void>;
   attachReceipt?(id:string,receipt:import('./local-receipt.ts').LoadedReceipt):Promise<void>;
 }
 export function cents(s: string): bigint {
