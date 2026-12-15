@@ -1,7 +1,7 @@
 // Portable validation and verification for an authorized host. No transport, storage,
 // approval channel, secrets, provider calls, or live execution are included.
 import {validate,matches,visibleExpenseNotes,isRepeatInterval} from '../../src/domain.ts';
-import type {Draft,Expense,Share,ExpenseComment,RepeatInterval} from '../../src/domain.ts';
+import type {Draft,Expense,Share,ExpenseComment,RepeatInterval,ReceiptImageMeta} from '../../src/domain.ts';
 
 export type Patch={description?:string;amount?:string;shares?:Share[];categoryId?:string;appendNote?:string;replaceNote?:string;date?:string;groupId?:string;currency?:string;repeatInterval?:RepeatInterval};
 export type Snapshot={id:string;description:string;amount:string;currency:string;date:string;groupId:string;shares:Share[];deleted:boolean;updatedAt:string;payment:false;categoryId?:string|null;notes?:string;repeatInterval?:RepeatInterval;repeats?:boolean;nextRepeat?:string|null;expenseBundleId?:string|null};
@@ -11,7 +11,8 @@ export type Plan=
   | {version:1;kind:'update';before:Snapshot;after:Snapshot;patch:Patch}
   | {version:1;kind:'delete'|'restore';before:Snapshot;after:Snapshot}
   | {version:1;kind:'comment';before:Snapshot;after:Snapshot;content:string}
-  | {version:1;kind:'delete_comment';before:Snapshot;after:Snapshot;comment:ExpenseComment};
+  | {version:1;kind:'delete_comment';before:Snapshot;after:Snapshot;comment:ExpenseComment}
+  | {version:1;kind:'attach_receipt';before:Snapshot;after:Snapshot;fileId:string;image:ReceiptImageMeta;previousSha256:string|null};
 function id(value:string,allowZero=false):string{
   if(typeof value!=='string'||! /^(0|[1-9]\d{0,15})$/.test(value)||!Number.isSafeInteger(Number(value))||(!allowZero&&value==='0'))throw Error('Invalid provider ID');
   return value;
@@ -125,6 +126,12 @@ export function prepareDeleteComment(expense:Expense,comment:ExpenseComment,owne
   if(before.deleted||comment.expenseId!==before.id||comment.type!=='User'||comment.author?.id!==owner||comment.deletedAt!==null||!comment.createdAt||typeof comment.content!=='string'||comment.content.length>1000)throw Error('Own active user comment required');
   id(comment.id);
   return {version:1,kind:'delete_comment',before,after:structuredClone(before),comment:structuredClone(comment)};
+}
+export function prepareReceipt(expense:Expense,fileId:string,image:ReceiptImageMeta,previousSha256:string|null):Plan{
+  const before=snapshot(expense,true);
+  if(before.deleted||expense.repeats===true||typeof expense.hasReceipt!=='boolean'||expense.hasReceipt!==(previousSha256!==null)||previousSha256===image.sha256||! /^[A-Za-z0-9_-]{16,128}$/.test(fileId))throw Error('Receipt target unavailable or unchanged');
+  if(!/^[a-f0-9]{64}$/.test(image.sha256)||!Number.isInteger(image.size)||image.size<16||image.size>5*1024*1024||!['image/png','image/jpeg'].includes(image.mimeType)||image.filename!==(image.mimeType==='image/png'?'receipt.png':'receipt.jpg')||(previousSha256!==null&&!/^[a-f0-9]{64}$/.test(previousSha256)))throw Error('Invalid receipt metadata');
+  return {version:1,kind:'attach_receipt',before,after:structuredClone(before),fileId,image:{...image},previousSha256};
 }
 export async function planDigest(plan:Plan):Promise<string>{
   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(plan)));
