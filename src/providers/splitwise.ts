@@ -1,4 +1,4 @@
-import type { Draft, Expense, ExpenseProvider, Share, ExpenseActor, RepeatInterval } from '../domain.ts';
+import type { Draft, Expense, ExpenseProvider, Share, ExpenseActor, RepeatInterval, ReceiptImage } from '../domain.ts';
 import {isRepeatInterval} from '../domain.ts';
 import type { LoadedReceipt } from '../local-receipt.ts';
 const BASE='https://secure.splitwise.com/api/v3.0/';
@@ -118,6 +118,8 @@ export class SplitwiseProvider implements ExpenseProvider {
     return x.comments.map((v:Obj)=>commentRow(v,expenseId));
   }
   async listExpenses(q:{friendId?:string;groupId?:string;limit?:number;offset?:number;datedAfter?:string;datedBefore?:string;updatedAfter?:string;updatedBefore?:string}){const limit=q.limit??20,offset=q.offset??0;if(!Number.isInteger(limit)||limit<1||limit>100||!Number.isInteger(offset)||offset<0)throw new Error('Invalid page');const query:Record<string,string>={limit:String(limit),offset:String(offset)};if(q.groupId!==undefined&&q.groupId!=='0')query.group_id=String(numericId(q.groupId,true));if(q.friendId!==undefined&&q.groupId===undefined)query.friend_id=String(numericId(q.friendId));if(q.datedAfter!==undefined)query.dated_after=q.datedAfter;if(q.datedBefore!==undefined)query.dated_before=q.datedBefore;if(q.updatedAfter!==undefined)query.updated_after=q.updatedAfter;if(q.updatedBefore!==undefined)query.updated_before=q.updatedBefore;const x=await this.call('get_expenses',query);if(!Array.isArray(x.expenses))throw new Error('Unexpected response');return x.expenses.map(normalize);}
+  // Internal server-only metadata; never expose storage URLs through normal reads.
+  async getReceiptResource(id:string){const x=await this.call('get_expense/'+numericId(id));const expense=normalize(x.expense);const original=x.expense.receipt?.original;return {expense,original:typeof original==='string'&&original?original:null};}
   async getExpense(id:string){const x=await this.call(`get_expense/${numericId(id)}`);return normalize(x.expense);}
   async createExpense(d:Draft,marker:string){const body:Obj={cost:d.amount,description:d.description,details:[d.notes,marker].filter(Boolean).join('\n'),date:d.date,currency_code:d.currency,group_id:numericId(d.groupId,true),...(d.categoryId!==undefined?{category_id:numericId(d.categoryId)}:{}),...(d.repeatInterval!==undefined?{repeat_interval:d.repeatInterval}:{})};d.shares.forEach((s,i)=>{body[`users__${i}__user_id`]=numericId(s.userId);body[`users__${i}__paid_share`]=s.paid;body[`users__${i}__owed_share`]=s.owed;});const x=await this.call('create_expense',undefined,body);if(!Array.isArray(x.expenses)||x.expenses.length!==1||x.expenses[0].id==null)throw new Error('Missing unique created expense ID');return String(x.expenses[0].id);}
   async listCurrencies(){
@@ -154,6 +156,11 @@ export class SplitwiseProvider implements ExpenseProvider {
   }
   async deleteExpense(id:string){const x=await this.call(`delete_expense/${numericId(id)}`,undefined,{});if(x.success!==true)throw Error('Deletion not confirmed');}
   async restoreExpense(id:string){const x=await this.call(`undelete_expense/${numericId(id)}`,undefined,{});if(x.success!==true)throw Error('Restoration not confirmed');}
+  async attachReceiptImage(id:string,image:ReceiptImage){
+    const form=new FormData();form.append('receipt',new Blob([new Uint8Array(image.bytes)],{type:image.meta.mimeType}),image.meta.filename);
+    const x=await this.call('update_expense/'+numericId(id),undefined,form);
+    if(!Array.isArray(x.expenses)||x.expenses.length!==1||String(x.expenses[0].id)!==id||typeof x.expenses[0].receipt?.original!=='string'||!x.expenses[0].receipt.original)throw Error('Provider did not confirm attachment');
+  }
   async attachReceipt(id:string,receipt:LoadedReceipt){
     const form=new FormData();
     form.append('receipt',new Blob([new Uint8Array(receipt.bytes)],{type:receipt.meta.mimeType}),receipt.meta.filename);
