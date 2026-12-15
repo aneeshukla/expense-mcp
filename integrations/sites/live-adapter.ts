@@ -1,9 +1,9 @@
 // Runtime-independent Site execution adapter. Only the trusted host can construct
 // an instance and invoke approveAndExecute from its authenticated owner review UI.
 // Never register approveAndExecute as an MCP tool. No secrets or host-specific IDs.
-import {prepareCreate,prepareBatch,prepareExisting,prepareComment,prepareDeleteComment,appendRawNote,replaceRawNote,structuralUpdate,matchesBefore,matchesAfter,verifyCreated} from './expense-plans.ts';
+import {prepareCreate,prepareBatch,prepareExisting,prepareComment,prepareDeleteComment,prepareReceipt,appendRawNote,replaceRawNote,structuralUpdate,matchesBefore,matchesAfter,verifyCreated} from './expense-plans.ts';
 import type {Plan,Patch} from './expense-plans.ts';
-import type {Draft,Expense,ExpenseProvider,ExpenseComment} from '../../src/domain.ts';
+import type {Draft,Expense,ExpenseProvider,ExpenseComment,ReceiptImage,ReceiptImageMeta} from '../../src/domain.ts';
 import {cents,validate} from '../../src/domain.ts';
 export interface Statement {
   bind(...values:(string|number|null)[]):Statement;
@@ -19,7 +19,7 @@ type Envelope={plan:Plan;preserved:string|null;preservedAfter?:string};
 type Row={id:string;owner:string;account:string;payload:string;digest:string;state:string;expires:number;progress:string};
 type FailureCode='preflight_failed'|'possible_duplicate'|'duplicate_source'|'confirmed_not_applied'|'write_outcome_unknown';
 export type VerifiedReceipt={expenseId:string;description:string;amount:string;currency:string;date:string;groupId:string;deleted:boolean;shares:{userId:string;paid:string;owed:string}[]};
-type Item={index:number;state:'pending'|'sending'|'verified'|'unknown';remoteId?:string;failureCode?:FailureCode;duplicateCandidateId?:string;receipt?:VerifiedReceipt;commentReceipt?:ExpenseComment};
+type Item={index:number;state:'pending'|'sending'|'verified'|'unknown';remoteId?:string;failureCode?:FailureCode;duplicateCandidateId?:string;receipt?:VerifiedReceipt;commentReceipt?:ExpenseComment;attachmentReceipt?:ReceiptImageMeta};
 // Called only after the operation-specific verification succeeds. Persist the
 // actual receipt in the same journal transition as verified, not a separate write.
 function verifiedReceipt(e:Expense):VerifiedReceipt{
@@ -50,6 +50,7 @@ export interface Host {
   // Private server-owned capability gates, false by default.
   recurrenceEnabled?():Promise<boolean>;
   commentDeletionEnabled?():Promise<boolean>;
+  receiptUploadEnabled?():Promise<boolean>;
   // Verify the actual private review action, including owner session/CSRF,
   // displayed immutable plan, digest, expiry and already-incurred attestation.
   // The database CAS independently prevents replay.
@@ -156,6 +157,22 @@ export class SiteExecutionAdapter {
     const rows=(await this.provider.expenseComments(expenseId)).filter(c=>c.id===commentId);
     if(rows.length!==1)throw Error('Exact comment required');
     return this.reserve(i,prepareDeleteComment(current,rows[0],i.account),await retained(current));
+  }
+  async previewReceipt(expenseId:string,fileId:string){
+    if(!await this.host.receiptUploadEnabled?.()||!validRemoteId(expenseId)||!this.provider.readReceiptImage||!this.provider.loadReceiptInput||!this.provider.attachReceiptImage)throw Error('Receipt upload unavailable');
+    const i=await this.verifiedIdentity(),current=await this.provider.getExpense(expenseId);
+    if(current.id!==expenseId||!current.shares.some(s=>s.userId===i.account))throw Error('Expense access unavailable');
+    const image=await this.provider.loadReceiptInput(expenseId,fileId,i.account),prior=await this.provider.readReceiptImage(expenseId,i.account);
+    const plan=prepareReceipt(current,fileId,image.meta,prior?.meta.sha256??null);
+    return this.reserve(i,plan,await retained(current),await retained({...current,hasReceipt:true}));
+  }
+  private async verifyAttachment(plan:Extract<Plan,{kind:'attach_receipt'}>,account:string,preserved:string|null){
+    if(!this.provider.readReceiptImage)throw Error('Receipt read-back unavailable');
+    const current=await this.provider.getExpense(plan.before.id);
+    if(!matchesAfter(plan,current)||!current.shares.some(s=>s.userId===account)||await retained(current)!==preserved)throw Error('Receipt expense read-back mismatch');
+    const image=await this.provider.readReceiptImage(plan.before.id,account);
+    if(!image||JSON.stringify(image.meta)!==JSON.stringify(plan.image))throw Error('Receipt bytes not independently verified');
+    return image.meta;
   }
   private async verifyDeletedComment(plan:Extract<Plan,{kind:'delete_comment'}>,account:string){
     if(!this.provider.expenseComments||plan.comment.author?.id!==account)throw Error('Comment verification unavailable');
@@ -306,6 +323,7 @@ export class SiteExecutionAdapter {
     const items=JSON.parse(r.progress) as Item[],drafts=itemsFor(plan);
     let active:Item|undefined;
     let currentExpense:Expense|undefined;
+    let upload:ReceiptImage|undefined;
     let existingComments:ExpenseComment[]=[];
     try{
       if(await this.provider.accountId()!==i.account)throw Error('Provider account mismatch');
@@ -324,6 +342,13 @@ export class SiteExecutionAdapter {
             if(!this.provider.expenseComments||!this.provider.createComment)throw Error('Comment unavailable');
             existingComments=await this.provider.expenseComments(plan.before.id);
             if(existingComments.some(c=>c.author?.id===i.account&&c.type==='User'&&c.deletedAt===null&&c.content===plan.content))throw new PreflightFailure('possible_duplicate');
+          }
+          if(plan.kind==='attach_receipt'){
+            if(!await this.host.receiptUploadEnabled?.()||!this.provider.readReceiptImage||!this.provider.loadReceiptInput||!this.provider.attachReceiptImage)throw Error('Receipt upload disabled');
+            const prior=await this.provider.readReceiptImage(plan.before.id,i.account);
+            if((prior?.meta.sha256??null)!==plan.previousSha256)throw Error('Receipt changed');
+            upload=await this.provider.loadReceiptInput(plan.before.id,plan.fileId,i.account);
+            if(JSON.stringify(upload.meta)!==JSON.stringify(plan.image))throw Error('Receipt file changed');
           }
           if(plan.kind==='delete_comment'){
             if(this.host.commentDeletionEnabled&&!await this.host.commentDeletionEnabled())throw Error('Comment deletion disabled');
@@ -348,6 +373,11 @@ export class SiteExecutionAdapter {
           if(!validRemoteId(remote)||existingComments.some(c=>c.id===remote))throw Error('Unexpected comment ID');
           item.remoteId=remote;await this.persist(r,'sending',items);
           item.commentReceipt=await this.verifyComment(plan,remote,i.account);
+        }else if(plan.kind==='attach_receipt'){
+          item.remoteId=plan.before.id;await this.persist(r,'sending',items);
+          await this.dispatch(item,()=>this.provider.attachReceiptImage!(plan.before.id,upload!));
+          item.attachmentReceipt=await this.verifyAttachment(plan,i.account,preservedAfter??preserved);
+          item.receipt=verifiedReceipt(await this.provider.getExpense(plan.before.id));
         }else if(plan.kind==='delete_comment'){
           item.remoteId=plan.comment.id;await this.persist(r,'sending',items);
           await this.dispatch(item,()=>this.provider.deleteComment!(plan.before.id,plan.comment.id));
@@ -400,6 +430,13 @@ export class SiteExecutionAdapter {
       const result=await this.db.prepare("UPDATE emcp_v12_operations SET state='verified',progress=? WHERE id=? AND owner=? AND account=? AND state='unknown' AND progress=?").bind(JSON.stringify(items),id,i.owner,i.account,r.progress).run();
       if(!result.success||result.meta.changes!==1)throw Error('Concurrent reconciliation');
       return this.status(id);
+    }
+    if(plan.kind==='attach_receipt'){
+      if(item.remoteId!==plan.before.id||(observedRemoteId!==undefined&&observedRemoteId!==item.remoteId))throw Error('Receipt target mismatch');
+      item.attachmentReceipt=await this.verifyAttachment(plan,i.account,preservedAfter??preserved);
+      item.receipt=verifiedReceipt(await this.provider.getExpense(plan.before.id));item.state='verified';delete item.failureCode;
+      const result=await this.db.prepare("UPDATE emcp_v12_operations SET state='verified',progress=? WHERE id=? AND owner=? AND account=? AND state='unknown' AND progress=?").bind(JSON.stringify(items),id,i.owner,i.account,r.progress).run();
+      if(!result.success||result.meta.changes!==1)throw Error('Concurrent reconciliation');return this.status(id);
     }
     const target=drafts.length?(item.remoteId??observedRemoteId):('before' in plan?plan.before.id:undefined);
     if(!target||!validRemoteId(target)||(observedRemoteId!==undefined&&observedRemoteId!==target))throw Error('Exact observed provider ID required');
