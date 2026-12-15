@@ -1,11 +1,13 @@
 export type Share = { userId: string; paid: string; owed: string };
-export type Draft = { sourceRef: string; description: string; amount: string; currency: string; date: string; groupId: string; shares: Share[]; notes?: string; categoryId?:string };
+export type RepeatInterval='never'|'weekly'|'fortnightly'|'monthly'|'yearly';
+export function isRepeatInterval(v:unknown):v is RepeatInterval{return typeof v==='string'&&['never','weekly','fortnightly','monthly','yearly'].includes(v);}
+export type Draft = { sourceRef: string; description: string; amount: string; currency: string; date: string; groupId: string; shares: Share[]; notes?: string; categoryId?:string; repeatInterval?:RepeatInterval };
 // Optional provider-reported audit metadata, never inferred from paid shares.
 export type ExpenseActor = {id:string;name?:string};
 export type ExpenseCategory = {id:string;name:string};
 export type ExpenseComment = {id:string;expenseId:string;type:string;content:string;createdAt:string|null;deletedAt:string|null;author:ExpenseActor|null};
 export type Repayment={from:string;to:string;amount:string};
-export type Expense = Omit<Draft, 'sourceRef'|'notes'|'categoryId'> & { id: string; notes: string; deleted: boolean; category?:ExpenseCategory|null; notesAvailable?:boolean; createdBy?:ExpenseActor|null; createdAt?:string|null; updatedBy?:ExpenseActor|null; updatedAt?:string; deletedBy?:ExpenseActor|null; deletedAt?:string|null; payment?:boolean; transactionConfirmed?:boolean; repayments?:Repayment[]|null; hasReceipt?:boolean };
+export type Expense = Omit<Draft, 'sourceRef'|'notes'|'categoryId'|'repeatInterval'> & { id: string; notes: string; deleted: boolean; category?:ExpenseCategory|null; notesAvailable?:boolean; createdBy?:ExpenseActor|null; createdAt?:string|null; updatedBy?:ExpenseActor|null; updatedAt?:string; deletedBy?:ExpenseActor|null; deletedAt?:string|null; payment?:boolean; transactionConfirmed?:boolean; repayments?:Repayment[]|null; hasReceipt?:boolean; repeatInterval?:RepeatInterval; repeats?:boolean; nextRepeat?:string|null; expenseBundleId?:string|null };
 // Explicit allowlist for detailed expense reads. Missing metadata is unknown,
 // not a claim that the payer or the authenticated owner created the record.
 export function expenseAudit(e:Expense){
@@ -24,7 +26,7 @@ export interface ExpenseProvider {
   listExpenses(query: {friendId?:string;groupId?:string;limit?:number;offset?:number;datedAfter?:string;datedBefore?:string;updatedAfter?:string;updatedBefore?:string}): Promise<Expense[]>;
   getExpense(id: string): Promise<Expense>;
   createExpense(draft: Draft, marker: string): Promise<string>;
-  updateExpense?(id:string,patch:{description?:string;amount?:string;shares?:Share[];categoryId?:string;notes?:string;date?:string;groupId?:string;currency?:string}):Promise<void>;
+  updateExpense?(id:string,patch:{description?:string;amount?:string;shares?:Share[];categoryId?:string;notes?:string;date?:string;groupId?:string;currency?:string;repeatInterval?:RepeatInterval}):Promise<void>;
   listCurrencies?():Promise<string[]>;
   listCategories?():Promise<{id:string;name:string;subcategories:(ExpenseCategory|null)[]}[]>;
   expenseComments?(id:string):Promise<ExpenseComment[]>;
@@ -66,7 +68,8 @@ export function validate(d: Draft): Draft {
   if(paid!==total||owed!==total)throw new Error('Paid shares and owed shares must each sum to the total');
   if(d.notes!==undefined&&(typeof d.notes!=='string'||d.notes.length>2000||d.notes.includes('[expense-mcp:')))throw new Error('Invalid notes');
   if(d.categoryId!==undefined&&(typeof d.categoryId!=='string'||! /^[1-9]\d{0,15}$/.test(d.categoryId)||!Number.isSafeInteger(Number(d.categoryId))))throw Error('Invalid category ID');
-  return {sourceRef:d.sourceRef.trim(),description:d.description.trim(),amount:money(total),currency:d.currency,date:new Date(d.date).toISOString(),groupId:d.groupId,shares,notes:d.notes??'',...(d.categoryId!==undefined?{categoryId:d.categoryId}:{})};
+  if(d.repeatInterval!==undefined&&!isRepeatInterval(d.repeatInterval))throw Error('Invalid recurrence');
+  return {sourceRef:d.sourceRef.trim(),description:d.description.trim(),amount:money(total),currency:d.currency,date:new Date(d.date).toISOString(),groupId:d.groupId,shares,notes:d.notes??'',...(d.categoryId!==undefined?{categoryId:d.categoryId}:{}),...(d.repeatInterval!==undefined?{repeatInterval:d.repeatInterval}:{})};
 }
 export function equalShares(amount:string, userIds:string[], payerId:string,currency='USD'):Share[]{
   if(!Array.isArray(userIds)||!userIds.length||userIds.length>100||userIds.some(id=>typeof id!=='string'||!id.trim())||new Set(userIds).size!==userIds.length||!userIds.includes(payerId))throw new Error('Unique participants including payer required');
