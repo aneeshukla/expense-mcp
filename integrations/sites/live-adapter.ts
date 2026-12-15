@@ -130,7 +130,7 @@ export class SiteExecutionAdapter {
     const i=await this.verifiedIdentity(),current=await this.provider.getExpense(id);
     if(current.id!==id||!current.shares.some(s=>s.userId===i.account))throw Error('Unexpected or unauthorized expense');
     if(patch?.repeatInterval!==undefined&&!await this.host.recurrenceEnabled?.())throw Error('Recurrence disabled');
-    if(current.repeats===true&&(kind!=='update'||patch?.repeatInterval===undefined))throw Error('Change recurrence separately; series effects require verification');
+    if((current.repeats===true||(current.repeatInterval!==undefined&&current.repeatInterval!=='never'))&&(kind!=='update'||patch?.repeatInterval===undefined))throw Error('Change recurrence separately; series effects require verification');
     const plan=prepareExisting(current,kind,patch);
     if(plan.kind==='update'&&structuralUpdate(plan.patch))await this.checkUpdateScope(plan,i);
     if(plan.kind==='update'&&plan.patch.categoryId!==undefined)await this.assertCategory(plan.patch.categoryId);
@@ -150,7 +150,7 @@ export class SiteExecutionAdapter {
     return this.reserve(i,prepareComment(current,content),await retained(current));
   }
   async previewDeleteComment(expenseId:string,commentId:string){
-    if(this.host.commentDeletionEnabled&&!await this.host.commentDeletionEnabled())throw Error('Comment deletion disabled');
+    if(!await this.host.commentDeletionEnabled?.())throw Error('Comment deletion disabled');
     if(!validRemoteId(expenseId)||!validRemoteId(commentId)||!this.provider.expenseComments||!this.provider.deleteComment)throw Error('Comment unavailable');
     const i=await this.verifiedIdentity(),current=await this.provider.getExpense(expenseId);
     if(current.id!==expenseId||!current.shares.some(s=>s.userId===i.account))throw Error('Expense access unavailable');
@@ -335,7 +335,7 @@ export class SiteExecutionAdapter {
           const current=await this.provider.getExpense(plan.before.id);currentExpense=current;
           if(!matchesBefore(plan,current)||await retained(current)!==preserved||!current.shares.some(s=>s.userId===i.account))throw Error('Stale or unauthorized expense');
           if(plan.kind==='update'&&plan.patch.repeatInterval!==undefined&&!await this.host.recurrenceEnabled?.())throw Error('Recurrence disabled');
-          if(current.repeats===true&&plan.kind!=='comment'&&plan.kind!=='delete_comment'&&(plan.kind!=='update'||plan.patch.repeatInterval===undefined))throw Error('Series edit unavailable');
+          if((current.repeats===true||(current.repeatInterval!==undefined&&current.repeatInterval!=='never'))&&plan.kind!=='comment'&&plan.kind!=='delete_comment'&&(plan.kind!=='update'||plan.patch.repeatInterval===undefined))throw Error('Series edit unavailable');
           if(plan.kind==='update'&&plan.patch.categoryId!==undefined)await this.assertCategory(plan.patch.categoryId);
           if(plan.kind==='update'&&structuralUpdate(plan.patch))await this.checkUpdateScope(plan,i);
           if(plan.kind==='comment'){
@@ -351,7 +351,7 @@ export class SiteExecutionAdapter {
             if(JSON.stringify(upload.meta)!==JSON.stringify(plan.image))throw Error('Receipt file changed');
           }
           if(plan.kind==='delete_comment'){
-            if(this.host.commentDeletionEnabled&&!await this.host.commentDeletionEnabled())throw Error('Comment deletion disabled');
+            if(!await this.host.commentDeletionEnabled?.())throw Error('Comment deletion disabled');
             if(!this.provider.expenseComments||!this.provider.deleteComment)throw Error('Comment deletion unavailable');
             const rows=(await this.provider.expenseComments(plan.before.id)).filter(c=>c.id===plan.comment.id);
             if(rows.length!==1||JSON.stringify(rows[0])!==JSON.stringify(plan.comment)||rows[0].author?.id!==i.account||rows[0].type!=='User'||rows[0].deletedAt!==null)throw Error('Comment changed or unauthorized');
