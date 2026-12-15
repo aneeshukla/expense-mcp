@@ -172,7 +172,7 @@ export class SiteExecutionAdapter {
     if(!matchesAfter(plan,current)||!current.shares.some(s=>s.userId===account)||await retained(current)!==preserved)throw Error('Receipt expense read-back mismatch');
     const image=await this.provider.readReceiptImage(plan.before.id,account);
     if(!image||JSON.stringify(image.meta)!==JSON.stringify(plan.image))throw Error('Receipt bytes not independently verified');
-    return image.meta;
+    return {attachmentReceipt:image.meta,receipt:verifiedReceipt(current)};
   }
   private async verifyDeletedComment(plan:Extract<Plan,{kind:'delete_comment'}>,account:string){
     if(!this.provider.expenseComments||plan.comment.author?.id!==account)throw Error('Comment verification unavailable');
@@ -376,8 +376,7 @@ export class SiteExecutionAdapter {
         }else if(plan.kind==='attach_receipt'){
           item.remoteId=plan.before.id;await this.persist(r,'sending',items);
           await this.dispatch(item,()=>this.provider.attachReceiptImage!(plan.before.id,upload!));
-          item.attachmentReceipt=await this.verifyAttachment(plan,i.account,preservedAfter??preserved);
-          item.receipt=verifiedReceipt(await this.provider.getExpense(plan.before.id));
+          Object.assign(item,await this.verifyAttachment(plan,i.account,preservedAfter??preserved));
         }else if(plan.kind==='delete_comment'){
           item.remoteId=plan.comment.id;await this.persist(r,'sending',items);
           await this.dispatch(item,()=>this.provider.deleteComment!(plan.before.id,plan.comment.id));
@@ -433,8 +432,7 @@ export class SiteExecutionAdapter {
     }
     if(plan.kind==='attach_receipt'){
       if(item.remoteId!==plan.before.id||(observedRemoteId!==undefined&&observedRemoteId!==item.remoteId))throw Error('Receipt target mismatch');
-      item.attachmentReceipt=await this.verifyAttachment(plan,i.account,preservedAfter??preserved);
-      item.receipt=verifiedReceipt(await this.provider.getExpense(plan.before.id));item.state='verified';delete item.failureCode;
+      Object.assign(item,await this.verifyAttachment(plan,i.account,preservedAfter??preserved));item.state='verified';delete item.failureCode;
       const result=await this.db.prepare("UPDATE emcp_v12_operations SET state='verified',progress=? WHERE id=? AND owner=? AND account=? AND state='unknown' AND progress=?").bind(JSON.stringify(items),id,i.owner,i.account,r.progress).run();
       if(!result.success||result.meta.changes!==1)throw Error('Concurrent reconciliation');return this.status(id);
     }
