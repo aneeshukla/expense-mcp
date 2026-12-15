@@ -134,7 +134,7 @@ export function createSiteTools(b:SiteBindings):Readonly<Record<string,Tool>>{
     return presets.change(a.expectedRevision,'preset' in a?{preset:a.preset}:{removeName:a.removeName});
   });
   add('apply_expense_preset',z.strictObject({name:z.string().min(1).max(80),revision:uuid,amount,paidShares:z.array(z.strictObject({userId:id,amount})).min(1).max(100),sourceRef:z.string().min(1).max(256),date,description:desc.optional()}),'Calculate a proposed draft from an exact saved revision, real amount, payer shares, transaction reference and date. Never stage or execute. Review the calculated shares and then use ordinary approval flow.',true,false,false,async(a)=>{const p=(await presets.read()).items.find(e=>e.preset.name===a.name&&e.revision===a.revision);if(!p)throw Error('Preset changed');return {draft:applyPreset(p.preset,b.accountId,a),approvalRequiredForWrite:true};});
-  add('get_expense_mcp_info',noArgs,'Read version, private control state and local quota; no provider request.',true,false,false,async()=>({version:'20.0-beta.1',controls:await b.controls(),quota:await quotaStatus(b.db,b.accountId)}));
+  add('get_expense_mcp_info',noArgs,'Read version, private control state and local quota; no provider request.',true,false,false,async()=>({version:'25.0-beta.1',controls:await b.controls(),quota:await quotaStatus(b.db,b.accountId)}));
   add('run_confirmation_probe',probe,'Record a fictional marker only, to test native confirmation. No provider request.',false,false,false,async(a)=>{
     const r=await b.db.prepare('INSERT OR IGNORE INTO emcp_v20_probes VALUES(?,?,?)').bind(b.ownerId,b.accountId,a.code).run();
     if(!r.success)throw Error('Probe unavailable');
@@ -223,7 +223,7 @@ export function createSiteTools(b:SiteBindings):Readonly<Record<string,Tool>>{
   add('get_expense_receipt_status',z.strictObject({expenseId:id}),'Check whether an owner-participating expense has a receipt. No receipt image, URL, upload or external fetch.',true,false,true,async(a)=>{
     await checkAccount();const e=await provider.getExpense(a.expenseId);
     if(e.id!==a.expenseId||e.payment!==false||e.deleted||!e.shares.some(s=>s.userId===b.accountId))throw Error('Expense unavailable');
-    return {expenseId:e.id,hasReceipt:e.hasReceipt??null,contentAvailable:false};
+    return {expenseId:e.id,hasReceipt:e.hasReceipt??null,contentAvailable:e.hasReceipt===true&&!!b.files&&(await b.controls()).privateFilesVerified===true&&(await b.controls()).receiptReadVerified===true};
   });
   add('retrieve_expense_receipt',z.strictObject({expenseId:id}),'Retrieve a provider-owned original receipt as an authenticated private file, never a raw storage URL; only PNG/JPEG, at most 5 MiB.',true,false,true,async(a)=>{const files=await requireFiles();await checkAccount();const image=await readReceiptImage(a.expenseId,b.accountId);if(!image)return {hasReceipt:false};await requireFiles();const delivered=await files.deliver({owner:b.ownerId,account:b.accountId,filename:image.meta.filename,mimeType:image.meta.mimeType,bytes:image.bytes});return {expenseId:a.expenseId,hasReceipt:true,meta:image.meta,fileId:opaqueFileId(delivered.fileId)};});
   add('preview_attach_expense_receipt',z.strictObject({expenseId:id,fileId}),'Stage attachment or replacement of a privately uploaded selected PNG/JPEG file. Review exact file, digest and target; native confirmation required. No arbitrary URL or provider write.',false,true,true,async(a)=>preview(await adapter.previewReceipt(a.expenseId,a.fileId)));
