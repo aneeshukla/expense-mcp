@@ -120,7 +120,7 @@ export class ChatBookkeeping {
       writesEnabled:permitted,
       recurrenceEnabled:()=>this.host.recurrenceEnabled?.()??Promise.resolve(false),
       receiptUploadEnabled:()=>this.host.receiptUploadEnabled?.()??Promise.resolve(false),
-      commentDeletionEnabled:()=>this.host.commentDeletionEnabled?.()??Promise.resolve(true),
+      commentDeletionEnabled:()=>this.host.commentDeletionEnabled?.()??Promise.resolve(false),
       verifyOwnerReview:async()=>false // Never fabricate a human review.
     };
     const {wrapped,actual}=trackedProvider(this.provider);
