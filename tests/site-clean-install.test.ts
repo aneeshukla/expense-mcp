@@ -29,10 +29,10 @@ const draft={sourceRef:'gmail:fictional-message-1',description:'Fictional lunch'
 async function setup(){
   const db=new TestDatabase(),rows:Record<string,unknown>[]=[],comments:Record<string,unknown>[]=[];
   let uploadBytes=new Uint8Array([137,80,78,71,13,10,26,10,0,0,0,0,0,0,0,0,1]);const stored=new Map<string,Uint8Array>();const delivered:{filename:string;mimeType:string;bytes:Uint8Array}[]=[];
-  const state={privateFilesVerified:false,receiptReadVerified:false,receiptUploadVerified:false,recurrenceVerified:false,commentDeletionVerified:false,owner:'fixture-owner',account:'1',connection:'fixture-connection',readsEnabled:false,writesEnabled:false,delegationEnabled:false,askBeforeWritesVerified:false,requests:0,posts:0,loseResponse:false,remoteAccount:'1',commentPosts:0,updatePosts:0,loseCommentResponse:false,failCommentRead:false};
+  const state={failReceiptRead:false,privateFilesVerified:false,receiptReadVerified:false,receiptUploadVerified:false,recurrenceVerified:false,commentDeletionVerified:false,owner:'fixture-owner',account:'1',connection:'fixture-connection',readsEnabled:false,writesEnabled:false,delegationEnabled:false,askBeforeWritesVerified:false,requests:0,posts:0,loseResponse:false,remoteAccount:'1',commentPosts:0,updatePosts:0,loseCommentResponse:false,failCommentRead:false};
   const request:typeof fetch=async(input,init)=>{
     const url=new URL(String(input));state.requests++;
-    if(url.origin==='https://splitwise.s3.amazonaws.com'){assert.equal(new Headers(init?.headers).has('Authorization'),false);assert.equal(init?.credentials,'omit');const bytes=stored.get(url.pathname.split('/')[4]);return bytes?new Response(bytes,{headers:{'Content-Type':'image/png'}}):new Response('',{status:404});}
+    if(url.origin==='https://splitwise.s3.amazonaws.com'){assert.equal(new Headers(init?.headers).has('Authorization'),false);assert.equal(init?.credentials,'omit');if(state.failReceiptRead)return new Response('',{status:503});const bytes=stored.get(url.pathname.split('/')[4]);return bytes?new Response(bytes,{headers:{'Content-Type':'image/png'}}):new Response('',{status:404});}
     const endpoint=url.pathname.split('/').slice(3).join('/');
     if(endpoint==='get_current_user')return json({user:{id:state.remoteAccount}});
     if(endpoint==='get_friends'||endpoint==='get_friend/2'){const friend={id:2,first_name:'Fictional',last_name:'Friend',email:'private@example.invalid',balance:[{currency_code:'USD',amount:'-4.00'},{currency_code:'EUR',amount:'2.00'}],groups:[{group_id:5,balance:[{currency_code:'USD',amount:'-4.00'}]}]};return json(endpoint==='get_friends'?{friends:[friend]}:{friend});}
@@ -397,6 +397,7 @@ test('v24 own comment deletion requires exact approval and a tombstone read-back
     const result=await f.call('execute_bookkeeping',{operationId:p.operationId,expectedPlan:p.plan});assert.equal(result.verified,true);assert.ok(result.items[0].commentReceipt.deletedAt);assert.equal(f.state.commentPosts,2);
     assert.ok((await f.call('preview_delete_expense_comment',{expenseId:'201',commentId:'301'})).error);
     assert.equal((await f.call('get_expense_comments',{expenseId:'201'})).items.length,1);
+    const evidence=await f.call('check_comment_deletion_evidence',{expenseId:'201',commentId:'301'});assert.equal(evidence.tombstoneObserved,true);assert.equal(evidence.writeCompatibilityVerified,false);
   }finally{f.db.sqlite.close();}
 });
 
@@ -458,12 +459,28 @@ test('v25 historical periods and private CSV/XLSX export exclude settlements and
   addMetadataFixture(f);f.enable();f.state.privateFilesVerified=true;f.rows[0].description='=HYPERLINK("fixture")';
   f.rows.push({...structuredClone(f.rows[0]),id:202,date:'2025-02-01T12:00:00Z',payment:false});
   const jan={label:'Jan',datedAfter:'2025-01-01T00:00:00Z',datedBefore:'2025-01-31T23:59:59Z'},feb={label:'Feb',datedAfter:'2025-02-01T00:00:00Z',datedBefore:'2025-02-28T23:59:59Z'};
-  const report=await f.call('get_spending_trends',{periods:[jan,feb]});assert.equal(report.complete,true);assert.deepEqual(report.series[0].points.map((p:any)=>p.ownerOwed),['6.17','6.17']);
+  const report=await f.call('get_spending_trends',{periods:[jan,feb]});assert.equal(report.complete,true);assert.deepEqual(report.series[0].points.map((p:any)=>p.ownerOwed),['6.17','6.17']);assert.equal(report.comparisons[0].ownerShareChange,'0.00');
   assert.ok((await f.call('get_spending_trends',{periods:[jan,jan]})).error);
   const {label,...q}=jan;const csv=await f.call('export_expenses',{...q,format:'csv'});assert.equal(csv.rows,1);assert.ok(new TextDecoder().decode(f.delivered[0].bytes).includes("'=HYPERLINK"));
   assert.equal((await f.call('export_expenses',{...q,format:'xlsx'})).filename,'expenses.xlsx');
-  assert.deepEqual([...f.delivered[1].bytes.slice(0,4)],[80,75,3,4]);
+  assert.deepEqual([...f.delivered[1].bytes.slice(0,4)],[80,75,3,4]);const workbook=new TextDecoder().decode(f.delivered[1].bytes);assert.ok(workbook.includes('<c r="G2" t="n"><v>12.34</v></c>'));assert.ok(workbook.includes('=HYPERLINK'));assert.ok(!workbook.includes('<f>'));
   for(let i=0;i<100;i++)f.rows.push({...structuredClone(f.rows[0]),id:500+i});
   assert.ok((await f.call('export_expenses',{...q,format:'csv',maxPages:1})).error);assert.equal(f.delivered.length,2);
+ }finally{f.db.sqlite.close();}
+});
+
+test('v25 unverified receipt read-back retains account lock and reconciles without another write',async()=>{
+ const f=await setup();try{
+  addMetadataFixture(f);f.enable();
+  f.state.privateFilesVerified=f.state.receiptReadVerified=f.state.receiptUploadVerified=true;
+  const args={expenseId:'201',fileId:'fixture_file_id_001'};
+  const p=await f.call('preview_attach_expense_receipt',args);assert.ok(p.operationId);
+  f.state.failReceiptRead=true;
+  const r=await f.call('execute_bookkeeping',{operationId:p.operationId,expectedPlan:p.plan});assert.equal(r.state,'unknown');assert.equal(f.state.updatePosts,1);
+  assert.ok((await f.call('execute_bookkeeping',{operationId:p.operationId,expectedPlan:p.plan})).error);
+  const q=await f.call('preview_live_expense_update',{expenseId:'201',description:'Other change'});assert.ok(q.operationId);
+  assert.ok((await f.call('execute_bookkeeping',{operationId:q.operationId,expectedPlan:q.plan})).error);
+  f.state.failReceiptRead=false;f.state.receiptUploadVerified=false;
+  const recovered=await f.call('reconcile_bookkeeping_outcome',{operationId:p.operationId,observedRemoteId:'201'});assert.equal(recovered.state,'verified');assert.equal(recovered.items[0].attachmentReceipt.sha256,p.plan.image.sha256);assert.equal(f.state.updatePosts,1);
  }finally{f.db.sqlite.close();}
 });
