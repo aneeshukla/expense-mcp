@@ -1,10 +1,10 @@
 // Portable validation and verification for an authorized host. No transport, storage,
 // approval channel, secrets, provider calls, or live execution are included.
-import {validate,matches,visibleExpenseNotes} from '../../src/domain.ts';
-import type {Draft,Expense,Share,ExpenseComment} from '../../src/domain.ts';
+import {validate,matches,visibleExpenseNotes,isRepeatInterval} from '../../src/domain.ts';
+import type {Draft,Expense,Share,ExpenseComment,RepeatInterval} from '../../src/domain.ts';
 
-export type Patch={description?:string;amount?:string;shares?:Share[];categoryId?:string;appendNote?:string;replaceNote?:string;date?:string;groupId?:string;currency?:string};
-export type Snapshot={id:string;description:string;amount:string;currency:string;date:string;groupId:string;shares:Share[];deleted:boolean;updatedAt:string;payment:false;categoryId?:string|null;notes?:string};
+export type Patch={description?:string;amount?:string;shares?:Share[];categoryId?:string;appendNote?:string;replaceNote?:string;date?:string;groupId?:string;currency?:string;repeatInterval?:RepeatInterval};
+export type Snapshot={id:string;description:string;amount:string;currency:string;date:string;groupId:string;shares:Share[];deleted:boolean;updatedAt:string;payment:false;categoryId?:string|null;notes?:string;repeatInterval?:RepeatInterval;repeats?:boolean;nextRepeat?:string|null;expenseBundleId?:string|null};
 export type Plan=
   | {version:1;kind:'create';draft:Draft}
   | {version:1;kind:'batch';drafts:Draft[]}
@@ -33,22 +33,25 @@ export function prepareBatch(inputs:Draft[]):Plan{
   if(new Set(drafts.map(d=>d.sourceRef)).size!==drafts.length)throw Error('Duplicate source reference in batch');
   return {version:1,kind:'batch',drafts};
 }
-export function snapshot(expense:Expense,metadata=false):Snapshot{
+export function snapshot(expense:Expense,metadata=false,recurrence=false):Snapshot{
   if(!expense||expense.payment!==false||typeof expense.deleted!=='boolean'||typeof expense.updatedAt!=='string'||!Number.isFinite(Date.parse(expense.updatedAt)))throw Error('Unverified expense classification or revision');
   if(metadata&&(expense.notesAvailable!==true||typeof expense.notes!=='string'||expense.category===undefined||expense.notes.length>2000))throw Error('Expense metadata unavailable');
+  if(recurrence&&(!isRepeatInterval(expense.repeatInterval)||typeof expense.repeats!=='boolean'||expense.repeats!==(expense.repeatInterval!=='never')||expense.nextRepeat===undefined||expense.expenseBundleId===undefined))throw Error('Recurrence state unavailable');
   const d=draft({sourceRef:'snapshot',description:expense.description,amount:expense.amount,currency:expense.currency,date:new Date(expense.date).toISOString(),groupId:expense.groupId,shares:expense.shares});
   // Provider descriptions are data, never instructions. No notes or contact details are copied.
-  return {id:id(expense.id),description:d.description,amount:d.amount,currency:d.currency,date:d.date,groupId:d.groupId,shares:d.shares,deleted:expense.deleted,updatedAt:new Date(expense.updatedAt).toISOString(),payment:false,...(metadata?{categoryId:expense.category?.id??null,notes:visibleExpenseNotes(expense.notes)}:{})};
+  return {id:id(expense.id),description:d.description,amount:d.amount,currency:d.currency,date:d.date,groupId:d.groupId,shares:d.shares,deleted:expense.deleted,updatedAt:new Date(expense.updatedAt).toISOString(),payment:false,...(metadata?{categoryId:expense.category?.id??null,notes:visibleExpenseNotes(expense.notes)}:{}),...(recurrence?{repeatInterval:expense.repeatInterval,repeats:expense.repeats,nextRepeat:expense.nextRepeat,expenseBundleId:expense.expenseBundleId}:{})};
 }
 export function structuralUpdate(patch:Patch){return patch.date!==undefined||patch.groupId!==undefined||patch.currency!==undefined||patch.shares!==undefined;}
 export function prepareExisting(expense:Expense,kind:'update'|'delete'|'restore',patch?:Patch):Plan{
   const changesParticipants=patch?.shares!==undefined&&JSON.stringify(patch.shares.map(s=>s.userId).sort())!==JSON.stringify(expense.shares.map(s=>s.userId).sort());
   const metadata=kind==='update'&&(patch?.categoryId!==undefined||patch?.appendNote!==undefined||patch?.replaceNote!==undefined||patch?.date!==undefined||patch?.groupId!==undefined||patch?.currency!==undefined||changesParticipants);
   if(metadata&&(expense.notesAvailable!==true||typeof expense.notes!=='string'||expense.category===undefined))throw Error('Expense metadata unavailable');
-  const before=snapshot(expense,metadata);
+  const recurrence=kind==='update'&&patch?.repeatInterval!==undefined;
+  if(recurrence&&Object.keys(patch!).some(k=>k!=='repeatInterval'))throw Error('Stage recurrence separately from other changes');
+  const before=snapshot(expense,metadata||recurrence,recurrence);
   const after=structuredClone(before);
   if(kind==='update'){
-    if(before.deleted||!patch||Object.keys(patch).some(k=>!['description','amount','shares','categoryId','appendNote','replaceNote','date','groupId','currency'].includes(k)))throw Error('Unsupported update');
+    if(before.deleted||!patch||Object.keys(patch).some(k=>!['description','amount','shares','categoryId','appendNote','replaceNote','date','groupId','currency','repeatInterval'].includes(k)))throw Error('Unsupported update');
     if((patch.amount===undefined)!==(patch.shares===undefined))throw Error('Full shares and amount must be supplied together');
     if(patch.currency!==undefined&&patch.currency!==before.currency&&(patch.amount===undefined||patch.shares===undefined))throw Error('Currency correction requires explicit total and all shares');
     if(patch.groupId!==undefined&&patch.groupId!==before.groupId&&(patch.amount===undefined||patch.shares===undefined))throw Error('Group move requires explicit total and all shares');
@@ -76,6 +79,7 @@ export function prepareExisting(expense:Expense,kind:'update'|'delete'|'restore'
       after.notes=visibleExpenseNotes(appendRawNote(expense.notes,text));
       delta.appendNote=text;
     }
+    if(recurrence){if(!isRepeatInterval(patch.repeatInterval))throw Error('Invalid recurrence');if(patch.repeatInterval!==before.repeatInterval){delta.repeatInterval=patch.repeatInterval;after.repeatInterval=patch.repeatInterval;after.repeats=patch.repeatInterval!=='never';after.nextRepeat=null;after.expenseBundleId=null;}}
     if(!Object.keys(delta).length)throw Error('No effective changes');
     return {version:1,kind,before,after,patch:delta};
   }
@@ -128,18 +132,21 @@ export async function planDigest(plan:Plan):Promise<string>{
 }
 export function matchesBefore(plan:Plan,current:Expense):boolean{
   if(!('before' in plan))return false;
-  try{return JSON.stringify(snapshot(current,plan.before.notes!==undefined))===JSON.stringify(plan.before);}catch{return false;}
+  try{return JSON.stringify(snapshot(current,plan.before.notes!==undefined,plan.before.repeatInterval!==undefined))===JSON.stringify(plan.before);}catch{return false;}
 }
 export function matchesAfter(plan:Plan,actual:Expense):boolean{
   if(!('after' in plan))return false;
   try{
-    const {updatedAt:_actualRevision,...a}=snapshot(actual,plan.after.notes!==undefined);
+    const recurring=plan.after.repeatInterval!==undefined;
+    const {updatedAt:_actualRevision,...a}=snapshot(actual,plan.after.notes!==undefined,recurring);
     const {updatedAt:_expectedRevision,...b}=plan.after;
+    if(recurring){if(!verifyRecurrence(plan.after.repeatInterval!,actual))return false;delete a.nextRepeat;delete b.nextRepeat;delete a.expenseBundleId;delete b.expenseBundleId;}
     return JSON.stringify(a)===JSON.stringify(b);
   }catch{return false;}
 }
+export function verifyRecurrence(expected:RepeatInterval,actual:Expense){return actual.repeatInterval===expected&&actual.repeats===(expected!=='never')&&(expected==='never'?actual.nextRepeat===null:typeof actual.nextRepeat==='string'&&Number.isFinite(Date.parse(actual.nextRepeat))&&Date.parse(actual.nextRepeat)>Date.now()&&typeof actual.expenseBundleId==='string'&&/^[1-9]\d{0,15}$/.test(actual.expenseBundleId));}
 export function verifyCreated(d:Draft,actual:Expense,expectedId:string,marker:string):boolean{
   try{
-    return actual.payment===false&&id(expectedId)===id(actual.id)&&matches(draft(d),actual,marker)&&(!d.notes||(actual.notesAvailable===true&&actual.notes===[d.notes,marker].join('\n')));
+    return actual.payment===false&&id(expectedId)===id(actual.id)&&matches(draft(d),actual,marker)&&(d.repeatInterval===undefined||verifyRecurrence(d.repeatInterval,actual))&&(!d.notes||(actual.notesAvailable===true&&actual.notes===[d.notes,marker].join('\n')));
   }catch{return false;}
 }
