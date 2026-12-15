@@ -79,7 +79,7 @@ export class InChatConfirmation {
       writesEnabled:()=>host.writesEnabled(),
       recurrenceEnabled:()=>host.recurrenceEnabled?.()??Promise.resolve(false),
       receiptUploadEnabled:()=>host.receiptUploadEnabled?.()??Promise.resolve(false),
-      commentDeletionEnabled:()=>host.commentDeletionEnabled?.()??Promise.resolve(true),
+      commentDeletionEnabled:()=>host.commentDeletionEnabled?.()??Promise.resolve(false),
       verifyOwnerReview:async(r,i)=>{
         if(consumed||!same(i,identity)||r.id!==review.id||r.digest!==review.digest||r.expires!==review.expires||Date.now()>=review.expires)return false;
         consumed=true;return true;
