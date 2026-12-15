@@ -47,6 +47,9 @@ export interface Host {
   requireOwner():Promise<Identity>;
   // Consult the private owner control, not a tool argument or model assertion.
   writesEnabled():Promise<boolean>;
+  // Private server-owned capability gates, false by default.
+  recurrenceEnabled?():Promise<boolean>;
+  commentDeletionEnabled?():Promise<boolean>;
   // Verify the actual private review action, including owner session/CSRF,
   // displayed immutable plan, digest, expiry and already-incurred attestation.
   // The database CAS independently prevents replay.
@@ -60,7 +63,7 @@ const sql=[
 const hash=async(value:string)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))),b=>b.toString(16).padStart(2,'0')).join('');
 const itemsFor=(p:Plan):Draft[]=>p.kind==='create'?[p.draft]:p.kind==='batch'?p.drafts:[];
 function strictlyOrdinary(d:Draft){
-  if(!d||Object.keys(d).some(k=>!['sourceRef','description','amount','currency','date','groupId','shares','notes','categoryId'].includes(k)))throw Error('Unsupported expense field');
+  if(!d||Object.keys(d).some(k=>!['sourceRef','description','amount','currency','date','groupId','shares','notes','categoryId','repeatInterval'].includes(k)))throw Error('Unsupported expense field');
   if(Date.parse(d.date)>Date.now())throw Error('Expense must already have occurred');
 }
 function retained(e:Expense){
@@ -115,16 +118,18 @@ export class SiteExecutionAdapter {
     if(result.some(r=>!r.success))throw Error('Reservation failed');
     return {id,digest,expires,plan};
   }
-  async previewCreate(d:Draft){strictlyOrdinary(d);const i=await this.verifiedIdentity(),plan=prepareCreate(d);if(d.categoryId!==undefined)await this.assertCategory(d.categoryId);return this.reserve(i,plan,null);}
+  async previewCreate(d:Draft){strictlyOrdinary(d);if(d.repeatInterval!==undefined&&!await this.host.recurrenceEnabled?.())throw Error('Recurrence disabled');const i=await this.verifiedIdentity(),plan=prepareCreate(d);if(d.categoryId!==undefined)await this.assertCategory(d.categoryId);return this.reserve(i,plan,null);}
   async previewBatch(ds:Draft[]){
     if(!Array.isArray(ds)||ds.length<1||ds.length>20)throw Error('Invalid batch');
-    ds.forEach(strictlyOrdinary);
+    ds.forEach(strictlyOrdinary);if(ds.some(d=>d.repeatInterval!==undefined))throw Error('Recurring batch unavailable');
     const i=await this.verifiedIdentity(),plan=prepareBatch(ds);for(const categoryId of new Set(ds.map(d=>d.categoryId).filter((x):x is string=>x!==undefined)))await this.assertCategory(categoryId);return this.reserve(i,plan,null);
   }
   async previewExisting(id:string,kind:'update'|'delete'|'restore',patch?:Patch){
     if(!validRemoteId(id))throw Error('Invalid target');
     const i=await this.verifiedIdentity(),current=await this.provider.getExpense(id);
     if(current.id!==id||!current.shares.some(s=>s.userId===i.account))throw Error('Unexpected or unauthorized expense');
+    if(patch?.repeatInterval!==undefined&&!await this.host.recurrenceEnabled?.())throw Error('Recurrence disabled');
+    if(current.repeats===true&&(kind!=='update'||patch?.repeatInterval===undefined))throw Error('Change recurrence separately; series effects require verification');
     const plan=prepareExisting(current,kind,patch);
     if(plan.kind==='update'&&structuralUpdate(plan.patch))await this.checkUpdateScope(plan,i);
     if(plan.kind==='update'&&plan.patch.categoryId!==undefined)await this.assertCategory(plan.patch.categoryId);
@@ -144,6 +149,7 @@ export class SiteExecutionAdapter {
     return this.reserve(i,prepareComment(current,content),await retained(current));
   }
   async previewDeleteComment(expenseId:string,commentId:string){
+    if(this.host.commentDeletionEnabled&&!await this.host.commentDeletionEnabled())throw Error('Comment deletion disabled');
     if(!validRemoteId(expenseId)||!validRemoteId(commentId)||!this.provider.expenseComments||!this.provider.deleteComment)throw Error('Comment unavailable');
     const i=await this.verifiedIdentity(),current=await this.provider.getExpense(expenseId);
     if(current.id!==expenseId||!current.shares.some(s=>s.userId===i.account))throw Error('Expense access unavailable');
@@ -305,11 +311,13 @@ export class SiteExecutionAdapter {
       if(await this.provider.accountId()!==i.account)throw Error('Provider account mismatch');
       for(const item of items){
         active=item;
-        if(drafts.length){const d=drafts[item.index];if(d.categoryId!==undefined)await this.assertCategory(d.categoryId);await this.eligible(d,i);}
+        if(drafts.length){const d=drafts[item.index];if(d.repeatInterval!==undefined&&!await this.host.recurrenceEnabled?.())throw Error('Recurrence disabled');if(d.categoryId!==undefined)await this.assertCategory(d.categoryId);await this.eligible(d,i);}
         else{
           if(!('before' in plan))throw Error('Invalid plan');
           const current=await this.provider.getExpense(plan.before.id);currentExpense=current;
           if(!matchesBefore(plan,current)||await retained(current)!==preserved||!current.shares.some(s=>s.userId===i.account))throw Error('Stale or unauthorized expense');
+          if(plan.kind==='update'&&plan.patch.repeatInterval!==undefined&&!await this.host.recurrenceEnabled?.())throw Error('Recurrence disabled');
+          if(current.repeats===true&&plan.kind!=='comment'&&plan.kind!=='delete_comment'&&(plan.kind!=='update'||plan.patch.repeatInterval===undefined))throw Error('Series edit unavailable');
           if(plan.kind==='update'&&plan.patch.categoryId!==undefined)await this.assertCategory(plan.patch.categoryId);
           if(plan.kind==='update'&&structuralUpdate(plan.patch))await this.checkUpdateScope(plan,i);
           if(plan.kind==='comment'){
@@ -318,6 +326,7 @@ export class SiteExecutionAdapter {
             if(existingComments.some(c=>c.author?.id===i.account&&c.type==='User'&&c.deletedAt===null&&c.content===plan.content))throw new PreflightFailure('possible_duplicate');
           }
           if(plan.kind==='delete_comment'){
+            if(this.host.commentDeletionEnabled&&!await this.host.commentDeletionEnabled())throw Error('Comment deletion disabled');
             if(!this.provider.expenseComments||!this.provider.deleteComment)throw Error('Comment deletion unavailable');
             const rows=(await this.provider.expenseComments(plan.before.id)).filter(c=>c.id===plan.comment.id);
             if(rows.length!==1||JSON.stringify(rows[0])!==JSON.stringify(plan.comment)||rows[0].author?.id!==i.account||rows[0].type!=='User'||rows[0].deletedAt!==null)throw Error('Comment changed or unauthorized');
