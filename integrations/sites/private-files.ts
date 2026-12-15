@@ -1,6 +1,5 @@
 // No public links, arbitrary URLs, provider credentials or file persistence.
-export type ImageMeta={sha256:string;size:number;mimeType:'image/png'|'image/jpeg';filename:'receipt.png'|'receipt.jpg'};
-export type ReceiptImage={meta:ImageMeta;bytes:Uint8Array};
+import type {ReceiptImage} from '../../src/domain.ts';
 export const MAX_IMAGE=5*1024*1024;
 export async function inspectImage(input:Uint8Array):Promise<ReceiptImage>{
   if(!(input instanceof Uint8Array)||input.length<16||input.length>MAX_IMAGE)throw Error('Invalid receipt size');
@@ -11,6 +10,7 @@ export async function inspectImage(input:Uint8Array):Promise<ReceiptImage>{
   return {bytes,meta:{sha256,size:bytes.length,mimeType:png?'image/png':'image/jpeg',filename:png?'receipt.png':'receipt.jpg'}};
 }
 export function receiptUrl(value:string,expenseId:string){
+  if(!/^[1-9]\d{0,15}$/.test(expenseId))throw Error('Invalid expense ID');
   const u=new URL(value);
   if(u.origin!=='https://splitwise.s3.amazonaws.com'||u.username||u.password||u.hash||
       !new RegExp('^/uploads/expense/receipt/'+expenseId+'/[A-Za-z0-9_.-]+$').test(u.pathname))throw Error('Unverified receipt origin or path');
