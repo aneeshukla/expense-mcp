@@ -40,6 +40,7 @@ export function confirmationForm(plan:Plan,names:Readonly<Record<string,string>>
   if(plan.kind==='create')detail='ADD EXPENSE\n'+entry(plan.draft,names)+draftMetadata(plan.draft);
   else if(plan.kind==='batch')detail='ADD '+plan.drafts.length+' EXPENSES\n'+plan.drafts.map((d,i)=>'Expense '+(i+1)+'\n'+entry(d,names)+draftMetadata(d)).join('\n\n');
   else if(plan.kind==='comment')detail='ADD COMMENT TO EXPENSE '+plan.before.id+'\n'+entry(plan.before,names)+'\nComment: '+q(plan.content);
+  else if(plan.kind==='attach_receipt')detail=(plan.previousSha256?'REPLACE':'ATTACH')+' RECEIPT ON EXPENSE '+plan.before.id+'\n'+entry(plan.before,names)+'\nFile: '+plan.image.filename+'; '+plan.image.size+' bytes\nSHA-256: '+plan.image.sha256+'\nPrevious SHA-256: '+(plan.previousSha256??'none');
   else if(plan.kind==='delete_comment')detail='DELETE OWN COMMENT '+plan.comment.id+' FROM EXPENSE '+plan.before.id+'\n'+entry(plan.before,names)+'\nComment: '+q(plan.comment.content);
   else detail=plan.kind.toUpperCase()+' EXPENSE '+plan.before.id+'\nBefore ('+(plan.before.deleted?'deleted':'active')+'):\n'+entry(plan.before,names)+'\nAfter ('+(plan.after.deleted?'deleted':'active')+'):\n'+entry(plan.after,names);
   if(plan.kind==='update'&&plan.before.notes!==undefined)detail+='\nBefore category: '+(plan.before.categoryId??'unavailable')+'\nBefore notes: '+q(plan.before.notes)+'\nAfter category: '+(plan.after.categoryId??'unavailable')+'\nAfter notes: '+q(plan.after.notes??'');
@@ -77,6 +78,7 @@ export class InChatConfirmation {
       requireOwner:()=>host.requireOwner(),
       writesEnabled:()=>host.writesEnabled(),
       recurrenceEnabled:()=>host.recurrenceEnabled?.()??Promise.resolve(false),
+      receiptUploadEnabled:()=>host.receiptUploadEnabled?.()??Promise.resolve(false),
       commentDeletionEnabled:()=>host.commentDeletionEnabled?.()??Promise.resolve(true),
       verifyOwnerReview:async(r,i)=>{
         if(consumed||!same(i,identity)||r.id!==review.id||r.digest!==review.digest||r.expires!==review.expires||Date.now()>=review.expires)return false;
